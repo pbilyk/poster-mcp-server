@@ -34,17 +34,21 @@ or install it globally / as a project dependency and run the built binary — se
 Configuration is via environment variables (copy [.env.example](./.env.example) as a starting
 point):
 
-| Variable                    | Default | Description                                                                |
-| --------------------------- | ------- | -------------------------------------------------------------------------- |
-| `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.         |
-| `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).        |
-| `POSTER_ALLOW_DELETE`       | `false` | Enable tools that delete/write off records. Requires `POSTER_ALLOW_WRITE`. |
-| `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.    |
-| `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                         |
-| `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                          |
+| Variable                    | Default | Description                                                                      |
+| --------------------------- | ------- | -------------------------------------------------------------------------------- |
+| `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.               |
+| `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).              |
+| `POSTER_ALLOW_DELETE`       | `false` | Enable tools that delete/write off records. Requires `POSTER_ALLOW_WRITE`.       |
+| `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.          |
+| `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                               |
+| `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                                |
+| `MCP_TRANSPORT`             | `stdio` | `stdio` (local) or `http` (remote, see [Remote deployment](#remote-deployment)). |
+| `MCP_HTTP_AUTH_TOKEN`       | —       | **Required if `MCP_TRANSPORT=http`.** Gateway secret, `openssl rand -hex 32`.    |
+| `PORT`                      | `8080`  | Listen port when `MCP_TRANSPORT=http`. Render sets this automatically.           |
 
-The server speaks MCP over stdio and logs diagnostics to stderr (stdout is reserved for the
-protocol).
+By default (`MCP_TRANSPORT=stdio`) the server speaks MCP over stdio and logs diagnostics to
+stderr (stdout is reserved for the protocol) — this is the mode a locally-spawned client like
+Claude Code or Claude Desktop uses.
 
 ### Claude Desktop / Claude Code
 
@@ -67,6 +71,63 @@ Add to your MCP config (`claude_desktop_config.json`, or a project's `.mcp.json`
 Keep `POSTER_ALLOW_WRITE` / `POSTER_ALLOW_DELETE` unset (or `false`) unless you deliberately want
 the assistant to be able to create customers, record supplies, adjust bonus points, or write off
 stock.
+
+## Remote deployment
+
+Running with `command`/`args` (as above) spawns the server as a local child process — fine for
+one machine, but it means every device you use needs its own copy and its own copy of your
+Poster token. `MCP_TRANSPORT=http` runs the same server as a long-lived process reachable over
+HTTP instead, using MCP's [Streamable HTTP](https://modelcontextprotocol.io/docs/concepts/transports)
+transport, so one deployment can serve every client you use.
+
+An HTTP-reachable server has no other way to tell who's calling, so this mode requires
+`MCP_HTTP_AUTH_TOKEN` — a gateway secret, unrelated to your Poster token, checked as
+`Authorization: Bearer <token>` on every request before it ever reaches MCP or Poster. Requests
+missing it, or presenting the wrong one, get a `401` and go no further. Generate one with:
+
+```bash
+openssl rand -hex 32
+```
+
+It's stateless (no session storage between requests), so a restart or redeploy never strands a
+client mid-conversation, and it's safe to run as a single always-on instance without sticky
+sessions.
+
+### Deploying to Render
+
+This repo includes a [render.yaml](./render.yaml) blueprint. In the Render dashboard: **New →
+Blueprint**, point it at this repo, and Render will provision a Web Service from it. You'll be
+prompted to enter `POSTER_API_TOKEN` and `MCP_HTTP_AUTH_TOKEN` — they're marked `sync: false` in
+the blueprint specifically so they're entered directly in Render's dashboard and never stored in
+the repo. Everything else (`MCP_TRANSPORT=http`, read-only defaults, health check path) is
+already configured.
+
+Once deployed, your MCP endpoint is `https://<your-service>.onrender.com/mcp` (and
+`https://<your-service>.onrender.com/healthz` for an unauthenticated liveness check).
+
+### Connecting Claude Code to a remote deployment
+
+Claude Code's `.mcp.json` supports remote HTTP servers with custom headers, which is exactly
+what the bearer-token gateway expects:
+
+```json
+{
+  "mcpServers": {
+    "poster": {
+      "type": "http",
+      "url": "https://<your-service>.onrender.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <your MCP_HTTP_AUTH_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+**Note:** Claude Desktop's and Claude.ai's remote-connector UI is generally built around OAuth
+discovery for third-party connectors, not a static header you paste in — this server doesn't
+implement that flow, so treat "remote" here as verified for Claude Code specifically, not those
+surfaces.
 
 ## Tools
 

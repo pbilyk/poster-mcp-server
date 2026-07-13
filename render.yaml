@@ -1,0 +1,32 @@
+# Render Blueprint for deploying poster-mcp-server as a remote MCP server over Streamable HTTP.
+# See https://render.com/docs/blueprint-spec
+#
+# Secrets (POSTER_API_TOKEN, MCP_HTTP_AUTH_TOKEN) are marked `sync: false` so Render prompts you
+# to enter them in the dashboard when the blueprint is applied -- they are never read from, or
+# written to, this file or the repo.
+services:
+  - type: web
+    name: poster-mcp-server
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: MCP_TRANSPORT
+        value: http
+      # Keep the server read-only in production unless you have a specific, scoped need --
+      # see SECURITY.md. Flip these in the Render dashboard, not here, if you ever need them.
+      - key: POSTER_ALLOW_WRITE
+        value: 'false'
+      - key: POSTER_ALLOW_DELETE
+        value: 'false'
+      - key: POSTER_AUDIT_LOG
+        value: 'false'
+      # Required. Your Poster access token, "<account_number>:<hash>".
+      - key: POSTER_API_TOKEN
+        sync: false
+      # Required. A gateway secret guarding this endpoint from the rest of the internet --
+      # generate one with `openssl rand -hex 32`. This is NOT your Poster token.
+      - key: MCP_HTTP_AUTH_TOKEN
+        sync: false

@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { loadConfig } from './config.js';
 import { ConfigError } from './errors.js';
+import { startHttpServer } from './httpServer.js';
 import { logger, redactToken } from './logger.js';
 import { PosterClient } from './posterClient.js';
 import { allToolDefinitions, registerTools } from './tools/index.js';
@@ -31,9 +32,18 @@ async function main(): Promise<void> {
   }
 
   const client = new PosterClient(config);
-  const server = new McpServer({ name: 'poster-mcp-server', version: readPackageVersion() });
+  const version = readPackageVersion();
 
-  const { registered, skipped } = registerTools(server, client, config, allToolDefinitions);
+  function createServer(): McpServer {
+    return new McpServer({ name: 'poster-mcp-server', version });
+  }
+
+  // In stdio mode this instance goes on to serve the one long-lived connection. In http mode
+  // it's used only to report registered/skipped counts at startup and then discarded, since the
+  // stateless HTTP transport requires a fresh McpServer per request (see httpServer.ts) --
+  // `client` (and its concurrency limiter) is still shared across every one of them.
+  const initialServer = createServer();
+  const { registered, skipped } = registerTools(initialServer, client, config, allToolDefinitions);
 
   logger.info('Poster MCP server starting', {
     posterAccount: redactToken(config.posterApiToken),
@@ -42,11 +52,26 @@ async function main(): Promise<void> {
     allowWrite: config.allowWrite,
     allowDelete: config.allowDelete,
     auditLog: config.auditLog,
+    transport: config.transport,
   });
 
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  logger.info('Poster MCP server ready on stdio');
+  if (config.transport === 'http') {
+    const httpServer = await startHttpServer(config, () => {
+      const server = createServer();
+      registerTools(server, client, config, allToolDefinitions);
+      return server;
+    });
+    for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+      process.on(signal, () => {
+        logger.info(`Received ${signal}, shutting down HTTP server`);
+        httpServer.close(() => process.exit(0));
+      });
+    }
+    logger.info('Poster MCP server ready on Streamable HTTP', { port: config.port });
+  } else {
+    await initialServer.connect(new StdioServerTransport());
+    logger.info('Poster MCP server ready on stdio');
+  }
 }
 
 main().catch((error: unknown) => {
