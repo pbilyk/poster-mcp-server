@@ -144,8 +144,9 @@ export class PosterClient {
       );
     }
 
-    if (isErrorPayload(payload)) {
-      throw new PosterApiError(payload.error.code, payload.error.message);
+    const error = extractError(payload);
+    if (error) {
+      throw new PosterApiError(error.code, error.message);
     }
 
     if (!response.ok) {
@@ -163,14 +164,34 @@ export class PosterClient {
   }
 }
 
-function isErrorPayload(payload: unknown): payload is { error: { code: number; message: string } } {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    'error' in payload &&
-    typeof (payload as { error?: unknown }).error === 'object' &&
-    (payload as { error: object }).error !== null
-  );
+/**
+ * Poster's error payload isn't consistently shaped. Documented errors nest as
+ * `{ error: { code, message } }`, but some system-level failures (observed in practice: an
+ * archived account returning HTTP 200 with `{ error: 19, message: "Database is archived" }`)
+ * put the numeric code directly on `error` with `message` as a sibling. Both are treated as
+ * errors so a malformed/edge-case payload is never mistaken for real data.
+ */
+function extractError(payload: unknown): { code: number; message: string } | null {
+  if (typeof payload !== 'object' || payload === null || !('error' in payload)) {
+    return null;
+  }
+  const { error } = payload as { error: unknown };
+
+  if (typeof error === 'object' && error !== null && 'code' in error && 'message' in error) {
+    const { code, message } = error as { code: unknown; message: unknown };
+    if (typeof code === 'number' && typeof message === 'string') {
+      return { code, message };
+    }
+  }
+
+  if (typeof error === 'number' && 'message' in payload) {
+    const { message } = payload as { message: unknown };
+    if (typeof message === 'string') {
+      return { code: error, message };
+    }
+  }
+
+  return null;
 }
 
 function isResponsePayload(payload: unknown): payload is { response: unknown } {

@@ -71,6 +71,18 @@ describe('PosterClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("throws PosterApiError for Poster's alternate flat error shape ({ error: <code>, message })", async () => {
+    // Observed in practice: an archived account returns HTTP 200 with this shape instead of
+    // the documented `{ error: { code, message } }` nesting.
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 19, message: 'Database is archived' }));
+    const client = new PosterClient(baseConfig());
+
+    await expect(
+      client.call({ method: 'menu.getCategories', httpMethod: 'GET' }),
+    ).rejects.toMatchObject({ code: 19, message: 'Database is archived' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('is an instance of PosterApiError', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: { code: 32, message: 'not found' } }));
     const client = new PosterClient(baseConfig());
