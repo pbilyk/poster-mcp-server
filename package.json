@@ -1,0 +1,57 @@
+{
+  "name": "poster-mcp-server",
+  "version": "0.1.0",
+  "description": "Secure Model Context Protocol (MCP) server for the Poster POS API",
+  "type": "module",
+  "license": "MIT",
+  "author": "",
+  "homepage": "https://github.com/",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "poster",
+    "poster-pos",
+    "pos",
+    "restaurant"
+  ],
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "bin": {
+    "poster-mcp-server": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier --check .",
+    "format:fix": "prettier --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.10.10",
+    "eslint": "9.39.5",
+    "prettier": "3.4.2",
+    "tsx": "4.23.1",
+    "typescript": "5.7.3",
+    "typescript-eslint": "8.21.0",
+    "vitest": "3.2.7"
+  }
+}
