@@ -67,4 +67,47 @@ describe('loadConfig', () => {
       loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_MAX_CONCURRENCY: '100' }),
     ).toThrow(ConfigError);
   });
+
+  it('defaults to stdio transport with no HTTP auth token required', () => {
+    const config = loadConfig({ POSTER_API_TOKEN: VALID_TOKEN });
+    expect(config.transport).toBe('stdio');
+    expect(config.httpAuthToken).toBeUndefined();
+    expect(config.port).toBe(8080);
+  });
+
+  it('refuses to start in http mode without a sufficiently long MCP_HTTP_AUTH_TOKEN', () => {
+    expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, MCP_TRANSPORT: 'http' })).toThrow(
+      ConfigError,
+    );
+    expect(() =>
+      loadConfig({
+        POSTER_API_TOKEN: VALID_TOKEN,
+        MCP_TRANSPORT: 'http',
+        MCP_HTTP_AUTH_TOKEN: 'too-short',
+      }),
+    ).toThrow(ConfigError);
+  });
+
+  it('accepts http mode with a valid gateway token and custom port', () => {
+    const config = loadConfig({
+      POSTER_API_TOKEN: VALID_TOKEN,
+      MCP_TRANSPORT: 'http',
+      MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      PORT: '3000',
+    });
+    expect(config.transport).toBe('http');
+    expect(config.httpAuthToken).toBe('a'.repeat(32));
+    expect(config.port).toBe(3000);
+  });
+
+  it('rejects an unknown MCP_TRANSPORT value', () => {
+    expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, MCP_TRANSPORT: 'websocket' })).toThrow(
+      ConfigError,
+    );
+  });
+
+  it('rejects a port outside the valid range', () => {
+    expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, PORT: '0' })).toThrow(ConfigError);
+    expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, PORT: '70000' })).toThrow(ConfigError);
+  });
 });
