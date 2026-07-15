@@ -28,9 +28,9 @@ trusts that decision.
 
 - **Read-only until you opt in.** Tools that create, update, or delete data are not just
   disabled — they are never registered with the MCP client unless `POSTER_ALLOW_WRITE=true`
-  (and, for destructive operations like removing a customer or writing off stock,
-  `POSTER_ALLOW_DELETE=true` as well). An assistant can't discover or invoke a capability that
-  was never advertised.
+  (and, for destructive operations like removing a customer, writing off stock, or closing/
+  deleting an order, `POSTER_ALLOW_DELETE=true` as well). An assistant can't discover or invoke
+  a capability that was never advertised.
 - **Fixed API host.** Every request goes to `https://joinposter.com/api/`, a constant baked into
   the client. Nothing in configuration or tool input can redirect outbound requests elsewhere —
   there is no SSRF surface here because there is no user-controlled destination.
@@ -156,6 +156,14 @@ Concretely:
 - For remote deployments, set `POSTER_API_TOKEN` and `MCP_HTTP_AUTH_TOKEN` as platform-managed
   secrets (e.g. Render's dashboard, marked `sync: false` in `render.yaml`) — never commit them,
   and never pass them as URL query parameters or in client-side code.
+- **The order/check tools (`poster_transactions_*`) carry the highest real-world stakes of any
+  tool in this server.** `close_transaction` finalizes payment and can print a fiscal receipt —
+  Poster gives no API-level "undo" for a fiscalized check. `remove_transaction` permanently
+  deletes an order. Both are `delete`-kind (need `POSTER_ALLOW_DELETE`, not just
+  `POSTER_ALLOW_WRITE`) specifically so enabling "can create orders" doesn't silently also enable
+  "can close out payments and delete them" — those are two different decisions. If your use case
+  is only building/adjusting orders (not closing or deleting them), keep `POSTER_ALLOW_DELETE`
+  off and leave those two tools unregistered.
 
 ## Reporting a vulnerability
 
