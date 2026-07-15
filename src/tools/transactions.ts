@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { dateYmd, page, perPage, positiveInt } from '../schemas/common.js';
+import { dateYmd, dateYmdCompact, page, perPage, positiveInt } from '../schemas/common.js';
 import { defineTool } from './types.js';
 
 const dishModification = z.object({
@@ -56,6 +56,33 @@ export const transactionsTools = [
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { transactions_id: input.transactions_id.join(',') },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_dash_get_products_sales',
+    title: 'Get product sales totals',
+    description:
+      'Retrieves per-product sales totals (count sold, revenue, profit) aggregated over a date ' +
+      'range, in one call regardless of order volume. Products with zero sales in the range are ' +
+      'simply absent from the response -- cross-reference against poster_menu_get_products to find ' +
+      'which menu items did not sell at all in a given period (e.g. "not sold in the last 90 days" ' +
+      'means present in the product list but missing from this report for that range).',
+    kind: 'read',
+    posterMethod: 'dash.getProductsSales',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to one month ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+      spot_id: positiveInt.optional().describe('Limit the report to a single location.'),
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    buildRequest: (input) => ({
+      query: { date_from: input.date_from, date_to: input.date_to, spot_id: input.spot_id },
     }),
   }),
 
