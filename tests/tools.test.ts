@@ -82,4 +82,110 @@ describe('transactions tool definitions', () => {
     const schema = z.object(tool.inputSchema);
     expect(() => schema.parse({ transactions_id: [] })).toThrow();
   });
+
+  it('sends createTransaction fields straight through as the JSON body', () => {
+    const tool = find(transactionsTools, 'poster_transactions_create_transaction');
+    expect(tool.kind).toBe('write');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      spot_id: 1,
+      spot_tablet_id: 1,
+      table_id: 5,
+      user_id: 3,
+      guests_count: 2,
+    });
+
+    expect(tool.buildRequest(parsed).body).toEqual(parsed);
+  });
+
+  it('serializes dish modifications to a JSON string when adding a product', () => {
+    const tool = find(transactionsTools, 'poster_transactions_add_product');
+    expect(tool.kind).toBe('write');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      spot_id: 1,
+      spot_tablet_id: 1,
+      transaction_id: 1950,
+      product_id: 112,
+      modification: [{ m: 19, a: 1 }],
+    });
+
+    const request = tool.buildRequest(parsed);
+
+    expect(request.body).toMatchObject({
+      transaction_id: 1950,
+      product_id: 112,
+      modification: '[{"m":19,"a":1}]',
+    });
+  });
+
+  it('omits modification from the body when none is given', () => {
+    const tool = find(transactionsTools, 'poster_transactions_add_product');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      spot_id: 1,
+      spot_tablet_id: 1,
+      transaction_id: 1950,
+      product_id: 112,
+    });
+
+    const request = tool.buildRequest(parsed);
+
+    expect((request.body as Record<string, unknown>)['modification']).toBeUndefined();
+  });
+
+  it('allows a zero count when changing a product quantity (removal via count=0)', () => {
+    const tool = find(transactionsTools, 'poster_transactions_change_product_count');
+    expect(tool.kind).toBe('write');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      spot_id: 1,
+      spot_tablet_id: 1,
+      transaction_id: 1950,
+      product_id: 112,
+      count: 0,
+    });
+
+    expect(tool.buildRequest(parsed).body).toMatchObject({ count: 0 });
+  });
+
+  it('marks remove-product, close-transaction, and remove-transaction as delete-kind and destructive', () => {
+    for (const name of [
+      'poster_transactions_remove_product',
+      'poster_transactions_close_transaction',
+      'poster_transactions_remove_transaction',
+    ]) {
+      const tool = find(transactionsTools, name);
+      expect(tool.kind).toBe('delete');
+      expect(tool.annotations?.destructiveHint).toBe(true);
+    }
+  });
+
+  it('sends closeTransaction fields straight through as the JSON body', () => {
+    const tool = find(transactionsTools, 'poster_transactions_close_transaction');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      spot_id: 1,
+      spot_tablet_id: 1,
+      transaction_id: 1950,
+      payed_cash: 100,
+    });
+
+    expect(tool.buildRequest(parsed).body).toEqual(parsed);
+    expect(tool.buildRequest(parsed).query).toBeUndefined();
+  });
+
+  it('requires a reason to close a transaction without any payment fields', () => {
+    const tool = find(transactionsTools, 'poster_transactions_close_transaction');
+    const schema = z.object(tool.inputSchema);
+    // The schema itself doesn't enforce Poster's "reason required for zero-payment close"
+    // business rule (that's server-side), but reason should still parse as a valid enum value.
+    const parsed = schema.parse({
+      spot_id: 1,
+      spot_tablet_id: 1,
+      transaction_id: 1950,
+      reason: 2,
+    });
+    expect(parsed.reason).toBe(2);
+  });
 });

@@ -1,5 +1,17 @@
+import { z } from 'zod';
 import { dateYmd, page, perPage, positiveInt } from '../schemas/common.js';
 import { defineTool } from './types.js';
+
+const dishModification = z.object({
+  m: positiveInt.describe('Dish modification ID.'),
+  a: positiveInt.describe('Dish modification count.'),
+});
+
+function modificationQuery(
+  mods: z.infer<typeof dishModification>[] | undefined,
+): string | undefined {
+  return mods && mods.length > 0 ? JSON.stringify(mods) : undefined;
+}
 
 export const transactionsTools = [
   defineTool({
@@ -45,5 +57,213 @@ export const transactionsTools = [
     buildRequest: (input) => ({
       query: { transactions_id: input.transactions_id.join(',') },
     }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_create_transaction',
+    title: 'Open a new order (check)',
+    description:
+      'Opens a new order/check at a table. Requires POSTER_ALLOW_WRITE=true. Returns the transaction_id used by every other order tool.',
+    kind: 'write',
+    posterMethod: 'transactions.createTransaction',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_id: positiveInt.describe('Location ID.'),
+      spot_tablet_id: positiveInt.describe('Register (POS terminal) ID.'),
+      table_id: positiveInt.describe('Table ID.'),
+      user_id: positiveInt.describe('Employee ID.'),
+      guests_count: positiveInt.describe('Number of guests at the table.'),
+      service_mode: z
+        .union([z.literal(1), z.literal(2), z.literal(3)])
+        .optional()
+        .describe('Order type: 1 = dine-in, 2 = takeout, 3 = delivery. Defaults to dine-in.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_add_product',
+    title: 'Add a product to an order',
+    description: 'Adds a product or dish to an open order. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'transactions.addTransactionProduct',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_id: positiveInt.describe('Location ID.'),
+      spot_tablet_id: positiveInt.describe('Register (POS terminal) ID.'),
+      transaction_id: positiveInt.describe(
+        'Order ID, from poster_transactions_create_transaction.',
+      ),
+      product_id: positiveInt.describe('Product or dish ID.'),
+      modificator_id: positiveInt.optional().describe('Product modifier ID.'),
+      modification: dishModification
+        .array()
+        .max(50)
+        .optional()
+        .describe('Dish modifications, e.g. [{"m": 19, "a": 1}].'),
+      price: z.coerce
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('Override cost for this line item. Omit to use the product default.'),
+      guest_number: positiveInt.optional().describe('Guest number, to split items across guests.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({
+      body: {
+        spot_id: input.spot_id,
+        spot_tablet_id: input.spot_tablet_id,
+        transaction_id: input.transaction_id,
+        product_id: input.product_id,
+        modificator_id: input.modificator_id,
+        modification: modificationQuery(input.modification),
+        price: input.price,
+        guest_number: input.guest_number,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_change_product_count',
+    title: 'Change a product quantity on an order',
+    description:
+      'Updates the quantity of a product already on an open order. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'transactions.changeTransactionProductCount',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_id: positiveInt.describe('Location ID.'),
+      spot_tablet_id: positiveInt.describe('Register (POS terminal) ID.'),
+      transaction_id: positiveInt.describe('Order ID.'),
+      product_id: positiveInt.describe('Product or dish ID.'),
+      modification: dishModification.array().max(50).optional().describe('Dish modifications.'),
+      count: z.coerce.number().min(0).describe('New quantity. 0 removes the line item.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({
+      body: {
+        spot_id: input.spot_id,
+        spot_tablet_id: input.spot_tablet_id,
+        transaction_id: input.transaction_id,
+        product_id: input.product_id,
+        modification: modificationQuery(input.modification),
+        count: input.count,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_remove_product',
+    title: 'Remove a product from an order',
+    description:
+      'Removes a product or dish from an open order. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'transactions.removeTransactionProduct',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_id: positiveInt.describe('Location ID.'),
+      spot_tablet_id: positiveInt.describe('Register (POS terminal) ID.'),
+      transaction_id: positiveInt.describe('Order ID.'),
+      product_id: positiveInt.describe('Product or dish ID.'),
+      modificator_id: positiveInt.optional().describe('Product modifier ID.'),
+      modification: dishModification.array().max(50).optional().describe('Dish modifications.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({
+      body: {
+        spot_id: input.spot_id,
+        spot_tablet_id: input.spot_tablet_id,
+        transaction_id: input.transaction_id,
+        product_id: input.product_id,
+        modificator_id: input.modificator_id,
+        modification: modificationQuery(input.modification),
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_close_transaction',
+    title: 'Close and pay out an order',
+    description:
+      'Closes an order with payment (or, with a reason code, without payment) and optionally prints a fiscal receipt. ' +
+      'This finalizes the check -- it cannot be undone through this API. Requires POSTER_ALLOW_WRITE=true and ' +
+      'POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'transactions.closeTransaction',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_id: positiveInt.describe('Location ID.'),
+      spot_tablet_id: positiveInt.describe('Register (POS terminal) ID.'),
+      transaction_id: positiveInt.describe('Order ID.'),
+      payed_cash: z.coerce.number().nonnegative().optional().describe('Amount paid in cash.'),
+      payed_card: z.coerce.number().nonnegative().optional().describe('Amount paid by card.'),
+      payed_cert: z.coerce.number().nonnegative().optional().describe('Amount paid by gift card.'),
+      tip_included: z
+        .union([z.literal(1), z.literal(2)])
+        .optional()
+        .describe('Service charge included: 1 = included, 2 = not included.'),
+      tip_sum: z.coerce.number().nonnegative().optional().describe('Service charge amount.'),
+      reason: z
+        .union([z.literal(1), z.literal(2), z.literal(3)])
+        .optional()
+        .describe(
+          'Required to close without payment (total payments must be zero): 1 = customer left, 2 = on the house, 3 = waiter error.',
+        ),
+      print_fiscal: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('Print a fiscal receipt: 0 = no, 1 = yes. Defaults to 0.'),
+      payment_method_id: positiveInt.optional().describe('Custom payment method ID.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_remove_transaction',
+    title: 'Delete an order',
+    description:
+      'Permanently deletes an order. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'transactions.removeTransaction',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_tablet_id: positiveInt.describe('Register (POS terminal) ID.'),
+      transaction_id: positiveInt.describe('Order ID.'),
+      user_id: positiveInt.optional().describe('Employee ID.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({ body: input }),
   }),
 ];
