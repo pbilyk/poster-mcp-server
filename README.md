@@ -34,17 +34,18 @@ or install it globally / as a project dependency and run the built binary — se
 Configuration is via environment variables (copy [.env.example](./.env.example) as a starting
 point):
 
-| Variable                    | Default | Description                                                                      |
-| --------------------------- | ------- | -------------------------------------------------------------------------------- |
-| `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.               |
-| `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).              |
-| `POSTER_ALLOW_DELETE`       | `false` | Enable tools that delete/write off records. Requires `POSTER_ALLOW_WRITE`.       |
-| `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.          |
-| `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                               |
-| `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                                |
-| `MCP_TRANSPORT`             | `stdio` | `stdio` (local) or `http` (remote, see [Remote deployment](#remote-deployment)). |
-| `MCP_HTTP_AUTH_TOKEN`       | —       | **Required if `MCP_TRANSPORT=http`.** Gateway secret, `openssl rand -hex 32`.    |
-| `PORT`                      | `8080`  | Listen port when `MCP_TRANSPORT=http`. Render sets this automatically.           |
+| Variable                    | Default | Description                                                                                                                                      |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.                                                                               |
+| `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).                                                                              |
+| `POSTER_ALLOW_DELETE`       | `false` | Enable tools that delete/write off records. Requires `POSTER_ALLOW_WRITE`.                                                                       |
+| `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.                                                                          |
+| `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                                                                                               |
+| `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                                                                                                |
+| `MCP_TRANSPORT`             | `stdio` | `stdio` (local) or `http` (remote, see [Remote deployment](#remote-deployment)).                                                                 |
+| `MCP_HTTP_AUTH_TOKEN`       | —       | **Required if `MCP_TRANSPORT=http`.** Gateway secret, `openssl rand -hex 32`.                                                                    |
+| `MCP_PUBLIC_URL`            | —       | **Required if `MCP_TRANSPORT=http`.** Public HTTPS URL, e.g. `https://your-service.onrender.com` (falls back to Render's `RENDER_EXTERNAL_URL`). |
+| `PORT`                      | `8080`  | Listen port when `MCP_TRANSPORT=http`. Render sets this automatically.                                                                           |
 
 By default (`MCP_TRANSPORT=stdio`) the server speaks MCP over stdio and logs diagnostics to
 stderr (stdout is reserved for the protocol) — this is the mode a locally-spawned client like
@@ -124,10 +125,17 @@ what the bearer-token gateway expects:
 }
 ```
 
-**Note:** Claude Desktop's and Claude.ai's remote-connector UI is generally built around OAuth
-discovery for third-party connectors, not a static header you paste in — this server doesn't
-implement that flow, so treat "remote" here as verified for Claude Code specifically, not those
-surfaces.
+### Connecting via OAuth (Cowork, and other connector UIs)
+
+Some MCP clients — Cowork's connector installer among them — require a remote server to support
+OAuth discovery before they'll use it at all, rather than accepting a static header. This server
+runs a minimal, single-operator OAuth 2.1 authorization server for exactly that case (see
+[SECURITY.md](./SECURITY.md#oauth-authorization-server) for how it works and why it's safe with
+only one real secret behind it). From the client's side it's the standard flow: point it at
+`https://<your-service>.onrender.com/mcp`, let it register and open `/authorize` in a browser,
+and paste in your `MCP_HTTP_AUTH_TOKEN` when prompted — that's the one and only "login step,"
+there's no separate account or password. Once approved, the client holds its own issued token
+and won't ask again until it expires.
 
 ## Tools
 

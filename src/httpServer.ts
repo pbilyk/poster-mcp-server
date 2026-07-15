@@ -1,40 +1,27 @@
-import { timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { Server } from 'node:http';
+import express, { type Request, type Response } from 'express';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  getOAuthProtectedResourceMetadataUrl,
+  mcpAuthRouter,
+} from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Config } from './config.js';
 import { logger } from './logger.js';
+import { PosterOAuthProvider } from './oauth/provider.js';
 
 const MCP_PATH = '/mcp';
 const HEALTH_PATH = '/healthz';
+const APPROVE_PATH = '/authorize/approve';
 
 /**
- * Constant-time comparison against the configured gateway secret. A network-reachable server
- * has no other gate keeping arbitrary internet traffic from calling into a real Poster account,
- * so this check runs before anything else -- including before the request reaches the MCP
- * transport at all.
- */
-function isAuthorized(req: IncomingMessage, expectedToken: string): boolean {
-  const header = req.headers.authorization;
-  if (!header?.startsWith('Bearer ')) {
-    return false;
-  }
-  const provided = Buffer.from(header.slice('Bearer '.length));
-  const expected = Buffer.from(expectedToken);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(payload),
-  });
-  res.end(payload);
-}
-
-/**
- * Starts the MCP server over Streamable HTTP for remote deployments (e.g. Render).
+ * Starts the MCP server over Streamable HTTP for remote deployments (e.g. Render), fronted by a
+ * minimal single-operator OAuth 2.1 authorization server (see src/oauth/provider.ts) so clients
+ * that require OAuth discovery before using a remote MCP server (e.g. Cowork's connector
+ * installer) can register and authorize against it. The pre-existing static bearer token
+ * (`MCP_HTTP_AUTH_TOKEN`, e.g. for Claude Code's `.mcp.json` headers) keeps working unchanged,
+ * verified by the same provider.
  *
  * Stateless by design (`sessionIdGenerator: undefined`): no session storage between requests, so
  * a restart or redeploy never strands a client mid-conversation. The MCP SDK's stateless
@@ -53,21 +40,68 @@ export async function startHttpServer(
     // loadConfig() already enforces this before we get here; this is a defensive backstop.
     throw new Error('MCP_HTTP_AUTH_TOKEN is required to start the HTTP transport');
   }
+  if (!config.publicUrl) {
+    // loadConfig() already enforces this before we get here; this is a defensive backstop.
+    throw new Error('MCP_PUBLIC_URL is required to start the HTTP transport');
+  }
 
-  const httpServer = createServer((req, res) => {
-    handleRequest(req, res, createMcpServer, authToken).catch((error: unknown) => {
+  const issuerUrl = new URL(config.publicUrl);
+  const resourceServerUrl = new URL(MCP_PATH, issuerUrl);
+  const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(resourceServerUrl);
+  const provider = new PosterOAuthProvider(authToken);
+
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.get(HEALTH_PATH, (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  // Registered before mounting the SDK's auth router so it's matched unambiguously, rather than
+  // relying on Express's sub-router fallthrough behavior for a security-relevant route.
+  app.post(APPROVE_PATH, express.urlencoded({ extended: false }), (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const ticket = typeof body['ticket'] === 'string' ? body['ticket'] : '';
+    const secret = typeof body['secret'] === 'string' ? body['secret'] : '';
+    const result = provider.approveAuthorization(ticket, secret);
+
+    if ('redirectUrl' in result) {
+      res.redirect(302, result.redirectUrl);
+    } else if ('retryHtml' in result) {
+      res.status(401).set('Content-Type', 'text/html; charset=utf-8').send(result.retryHtml);
+    } else {
+      res.status(400).set('Content-Type', 'text/plain; charset=utf-8').send(result.fatal);
+    }
+  });
+
+  app.use(
+    mcpAuthRouter({
+      provider,
+      issuerUrl,
+      resourceServerUrl,
+      resourceName: 'Poster POS connector',
+    }),
+  );
+
+  app.all(MCP_PATH, requireBearerAuth({ verifier: provider, resourceMetadataUrl }), (req, res) => {
+    handleMcpRequest(req, res, createMcpServer).catch((error: unknown) => {
       logger.error('Unhandled error in HTTP request handler', {
         error: error instanceof Error ? error.message : String(error),
       });
       if (!res.headersSent) {
-        sendJson(res, 500, { error: 'internal_error' });
+        res.status(500).json({ error: 'internal_error' });
       }
     });
   });
 
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'not_found' });
+  });
+
+  const httpServer = app.listen(config.port);
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);
-    httpServer.listen(config.port, () => {
+    httpServer.once('listening', () => {
       httpServer.off('error', reject);
       resolve();
     });
@@ -76,30 +110,11 @@ export async function startHttpServer(
   return httpServer;
 }
 
-async function handleRequest(
-  req: IncomingMessage,
-  res: ServerResponse,
+async function handleMcpRequest(
+  req: Request,
+  res: Response,
   createMcpServer: () => McpServer,
-  authToken: string,
 ): Promise<void> {
-  const url = new URL(req.url ?? '/', 'http://localhost');
-
-  if (req.method === 'GET' && url.pathname === HEALTH_PATH) {
-    sendJson(res, 200, { status: 'ok' });
-    return;
-  }
-
-  if (url.pathname !== MCP_PATH) {
-    sendJson(res, 404, { error: 'not_found' });
-    return;
-  }
-
-  if (!isAuthorized(req, authToken)) {
-    res.setHeader('WWW-Authenticate', 'Bearer realm="poster-mcp-server"');
-    sendJson(res, 401, { error: 'unauthorized' });
-    return;
-  }
-
   // enableJsonResponse: this server's tools never send server-initiated notifications, so a
   // plain request/response cycle is simpler and more robust behind a hosting platform's proxy
   // than a long-lived SSE stream that idle-timeouts can interrupt.

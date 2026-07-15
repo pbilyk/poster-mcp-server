@@ -31,6 +31,7 @@ const baseEnvSchema = z.object({
   POSTER_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
   MCP_TRANSPORT: z.enum(['stdio', 'http']).default('stdio'),
   MCP_HTTP_AUTH_TOKEN: z.string().optional(),
+  MCP_PUBLIC_URL: z.string().optional(),
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
 });
 
@@ -45,6 +46,44 @@ const envSchema = baseEnvSchema.superRefine((env, ctx) => {
       message: `MCP_HTTP_AUTH_TOKEN is required and must be at least ${MIN_HTTP_AUTH_TOKEN_LENGTH} characters when MCP_TRANSPORT=http (e.g. \`openssl rand -hex 32\`)`,
     });
   }
+
+  if (!env.MCP_PUBLIC_URL) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['MCP_PUBLIC_URL'],
+      message:
+        'MCP_PUBLIC_URL is required when MCP_TRANSPORT=http: the public HTTPS URL this server is reachable at, e.g. https://your-service.onrender.com (falls back to RENDER_EXTERNAL_URL if set).',
+    });
+    return;
+  }
+
+  let publicUrl: URL;
+  try {
+    publicUrl = new URL(env.MCP_PUBLIC_URL);
+  } catch {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['MCP_PUBLIC_URL'],
+      message: 'MCP_PUBLIC_URL must be a valid absolute URL.',
+    });
+    return;
+  }
+
+  const isLoopback = publicUrl.hostname === 'localhost' || publicUrl.hostname === '127.0.0.1';
+  if (publicUrl.protocol !== 'https:' && !isLoopback) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['MCP_PUBLIC_URL'],
+      message: 'MCP_PUBLIC_URL must use https (localhost is exempted, for local testing only).',
+    });
+  }
+  if (publicUrl.search || publicUrl.hash) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['MCP_PUBLIC_URL'],
+      message: 'MCP_PUBLIC_URL must not include a query string or fragment.',
+    });
+  }
 });
 
 export interface Config {
@@ -57,11 +96,20 @@ export interface Config {
   transport: 'stdio' | 'http';
   /** Only set (and only meaningful) when transport is 'http'. */
   httpAuthToken: string | undefined;
+  /** Only set (and only meaningful) when transport is 'http'. Used as the OAuth issuer/resource URL. */
+  publicUrl: string | undefined;
   port: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = envSchema.safeParse(env);
+  // Render sets RENDER_EXTERNAL_URL automatically for web services; fall back to it so a Render
+  // deployment doesn't need to duplicate its own public URL into a second env var by hand.
+  const effectiveEnv = {
+    ...env,
+    MCP_PUBLIC_URL: env.MCP_PUBLIC_URL ?? env.RENDER_EXTERNAL_URL,
+  };
+
+  const parsed = envSchema.safeParse(effectiveEnv);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(
       (issue) => `  - ${issue.path.join('.')}: ${issue.message}`,
@@ -79,6 +127,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxConcurrency: env_.POSTER_MAX_CONCURRENCY,
     transport: env_.MCP_TRANSPORT,
     httpAuthToken: env_.MCP_HTTP_AUTH_TOKEN,
+    publicUrl: env_.MCP_PUBLIC_URL,
     port: env_.PORT,
   };
 }

@@ -88,16 +88,89 @@ describe('loadConfig', () => {
     ).toThrow(ConfigError);
   });
 
-  it('accepts http mode with a valid gateway token and custom port', () => {
+  it('accepts http mode with a valid gateway token, public URL, and custom port', () => {
     const config = loadConfig({
       POSTER_API_TOKEN: VALID_TOKEN,
       MCP_TRANSPORT: 'http',
       MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      MCP_PUBLIC_URL: 'https://poster-mcp-server.onrender.com',
       PORT: '3000',
     });
     expect(config.transport).toBe('http');
     expect(config.httpAuthToken).toBe('a'.repeat(32));
+    expect(config.publicUrl).toBe('https://poster-mcp-server.onrender.com');
     expect(config.port).toBe(3000);
+  });
+
+  it('refuses to start in http mode without MCP_PUBLIC_URL', () => {
+    expect(() =>
+      loadConfig({
+        POSTER_API_TOKEN: VALID_TOKEN,
+        MCP_TRANSPORT: 'http',
+        MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      }),
+    ).toThrow(ConfigError);
+  });
+
+  it('falls back to RENDER_EXTERNAL_URL when MCP_PUBLIC_URL is unset', () => {
+    const config = loadConfig({
+      POSTER_API_TOKEN: VALID_TOKEN,
+      MCP_TRANSPORT: 'http',
+      MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      RENDER_EXTERNAL_URL: 'https://poster-mcp-server.onrender.com',
+    });
+    expect(config.publicUrl).toBe('https://poster-mcp-server.onrender.com');
+  });
+
+  it('prefers an explicit MCP_PUBLIC_URL over RENDER_EXTERNAL_URL', () => {
+    const config = loadConfig({
+      POSTER_API_TOKEN: VALID_TOKEN,
+      MCP_TRANSPORT: 'http',
+      MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      MCP_PUBLIC_URL: 'https://explicit.example.com',
+      RENDER_EXTERNAL_URL: 'https://from-render.onrender.com',
+    });
+    expect(config.publicUrl).toBe('https://explicit.example.com');
+  });
+
+  it('rejects a non-HTTPS MCP_PUBLIC_URL that is not localhost', () => {
+    expect(() =>
+      loadConfig({
+        POSTER_API_TOKEN: VALID_TOKEN,
+        MCP_TRANSPORT: 'http',
+        MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+        MCP_PUBLIC_URL: 'http://example.com',
+      }),
+    ).toThrow(ConfigError);
+  });
+
+  it('allows a plain http MCP_PUBLIC_URL on localhost for local testing', () => {
+    const config = loadConfig({
+      POSTER_API_TOKEN: VALID_TOKEN,
+      MCP_TRANSPORT: 'http',
+      MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      MCP_PUBLIC_URL: 'http://localhost:8080',
+    });
+    expect(config.publicUrl).toBe('http://localhost:8080');
+  });
+
+  it('rejects an MCP_PUBLIC_URL with a query string or fragment', () => {
+    expect(() =>
+      loadConfig({
+        POSTER_API_TOKEN: VALID_TOKEN,
+        MCP_TRANSPORT: 'http',
+        MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+        MCP_PUBLIC_URL: 'https://example.com/?x=1',
+      }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig({
+        POSTER_API_TOKEN: VALID_TOKEN,
+        MCP_TRANSPORT: 'http',
+        MCP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+        MCP_PUBLIC_URL: 'https://example.com/#frag',
+      }),
+    ).toThrow(ConfigError);
   });
 
   it('rejects an unknown MCP_TRANSPORT value', () => {

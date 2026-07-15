@@ -27,6 +27,9 @@ services:
       - key: POSTER_API_TOKEN
         sync: false
       # Required. A gateway secret guarding this endpoint from the rest of the internet --
-      # generate one with `openssl rand -hex 32`. This is NOT your Poster token.
+      # generate one with `openssl rand -hex 32`. This is NOT your Poster token. Also doubles as
+      # the password you'll enter once per OAuth client (e.g. Cowork's connector installer).
       - key: MCP_HTTP_AUTH_TOKEN
         sync: false
+      # MCP_PUBLIC_URL (the OAuth issuer/resource URL) is intentionally not listed here: it falls
+      # back to Render's own auto-provided RENDER_EXTERNAL_URL, so no manual entry is needed.
