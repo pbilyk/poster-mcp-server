@@ -87,6 +87,33 @@ export const transactionsTools = [
   }),
 
   defineTool({
+    name: 'poster_dash_get_employee_sales',
+    title: 'Get employee (waiter/cashier) sales totals',
+    description:
+      'Retrieves per-employee sales totals (revenue, profit, closed order count, average check, ' +
+      'average service time, hours worked) over a date range -- the "sales by cashier/waiter" ' +
+      'report. Employees with no closed orders in the range are simply absent from the response.',
+    kind: 'read',
+    posterMethod: 'dash.getWaitersSales',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to one month ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    // Poster's own query param names for this endpoint are camelCase (dateFrom/dateTo), unlike
+    // dash.getProductsSales' snake_case date_from/date_to just above -- that inconsistency is
+    // Poster's API, not ours, so it's translated here rather than exposed to the tool caller.
+    buildRequest: (input) => ({
+      query: { dateFrom: input.date_from, dateTo: input.date_to },
+    }),
+  }),
+
+  defineTool({
     name: 'poster_transactions_create_transaction',
     title: 'Open a new order (check)',
     description:
