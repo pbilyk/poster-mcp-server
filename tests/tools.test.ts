@@ -50,14 +50,25 @@ describe('menu tool definitions', () => {
     expect(tool.buildRequest(parsed).query).toEqual({ product_id: 1663 });
   });
 
+  // All of these are dish "identity" fields Poster's own docs mark optional on menu.updateDish,
+  // but its API rejects the call without them -- discovered by live testing.
+  const identityFields = {
+    weight_flag: 0,
+    workshop: 2,
+    menu_category_id: 6,
+    product_name: 'Green oatmeal',
+    different_spots_prices: 1,
+    product_color: 'grey',
+    nodiscount: 0,
+  };
+
   it('maps ingredient fields to the Poster tech-card shape and defaults lock/clear to 0', () => {
     const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
     expect(tool.kind).toBe('write');
     const schema = z.object(tool.inputSchema);
     const parsed = schema.parse({
       product_id: 1663,
-      weight_flag: 0,
-      workshop: 2,
+      ...identityFields,
       ingredients: [{ ingredient_id: 42, type: 1, brutto: 45, netto: 45 }],
     });
 
@@ -65,19 +76,24 @@ describe('menu tool definitions', () => {
 
     expect(request.body).toEqual({
       dish_id: 1663,
-      weight_flag: 0,
-      workshop: 2,
+      ...identityFields,
       ingredient: [{ id: 42, type: 1, brutto: 45, netto: 45, lock: 0, clear: 0 }],
     });
   });
 
-  it('requires weight_flag and workshop -- Poster rejects menu.updateDish without them despite documenting both as optional', () => {
+  it('requires every identity field -- Poster rejects menu.updateDish without any one of them despite documenting all as optional', () => {
     const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
     const schema = z.object(tool.inputSchema);
     const ingredients = [{ ingredient_id: 42, type: 1, brutto: 45, netto: 45 }];
 
-    expect(() => schema.parse({ product_id: 1663, workshop: 2, ingredients })).toThrow();
-    expect(() => schema.parse({ product_id: 1663, weight_flag: 0, ingredients })).toThrow();
+    for (const omitted of Object.keys(identityFields)) {
+      const partial = { ...identityFields };
+      delete (partial as Record<string, unknown>)[omitted];
+      expect(
+        () => schema.parse({ product_id: 1663, ...partial, ingredients }),
+        `expected omitting ${omitted} to fail validation`,
+      ).toThrow();
+    }
   });
 
   it('allows overriding lock and clear per ingredient', () => {
@@ -85,14 +101,12 @@ describe('menu tool definitions', () => {
     const schema = z.object(tool.inputSchema);
     const parsed = schema.parse({
       product_id: 1663,
-      weight_flag: 1,
-      workshop: 2,
+      ...identityFields,
       ingredients: [{ ingredient_id: 42, type: 2, brutto: 45, netto: 45, lock: 1, clear: 1 }],
     });
 
     expect(tool.buildRequest(parsed).body).toMatchObject({
-      weight_flag: 1,
-      workshop: 2,
+      ...identityFields,
       ingredient: [{ id: 42, type: 2, brutto: 45, netto: 45, lock: 1, clear: 1 }],
     });
   });
@@ -101,14 +115,11 @@ describe('menu tool definitions', () => {
     const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
     const schema = z.object(tool.inputSchema);
 
-    expect(() =>
-      schema.parse({ product_id: 1663, weight_flag: 0, workshop: 2, ingredients: [] }),
-    ).toThrow();
+    expect(() => schema.parse({ product_id: 1663, ...identityFields, ingredients: [] })).toThrow();
     expect(() =>
       schema.parse({
         product_id: 1663,
-        weight_flag: 0,
-        workshop: 2,
+        ...identityFields,
         ingredients: [{ ingredient_id: 42, type: 3, brutto: 45, netto: 45 }],
       }),
     ).toThrow();
