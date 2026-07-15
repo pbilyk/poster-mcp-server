@@ -17,6 +17,7 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     maxConcurrency: 4,
     transport: 'http',
     httpAuthToken: AUTH_TOKEN,
+    publicUrl: 'http://localhost:8080',
     port: 0,
     ...overrides,
   };
@@ -159,5 +160,11 @@ describe('startHttpServer', () => {
     await expect(
       startHttpServer(baseConfig({ httpAuthToken: undefined }), createTestServer),
     ).rejects.toThrow(/MCP_HTTP_AUTH_TOKEN/);
+  });
+
+  it('refuses to start without a public URL', async () => {
+    await expect(
+      startHttpServer(baseConfig({ publicUrl: undefined }), createTestServer),
+    ).rejects.toThrow(/MCP_PUBLIC_URL/);
   });
 });

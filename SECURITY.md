@@ -15,6 +15,10 @@ The two things this server is trying to protect against:
    redirection of requests to somewhere other than Poster.
 3. **In `MCP_TRANSPORT=http` mode, an unauthenticated internet caller** reaching a server that
    otherwise assumes its caller is a trusted, locally-spawned MCP client.
+4. **In `MCP_TRANSPORT=http` mode, the OAuth surface itself becoming a bypass** of the gateway
+   secret -- since dynamic client registration is, by design, open to anyone, the authorization
+   step has to be the one place that still requires the real secret (see
+   [OAuth authorization server](#oauth-authorization-server)).
 
 It does **not** try to protect against a fully malicious operator who controls the environment
 variables the server runs with — if you set `POSTER_ALLOW_DELETE=true` yourself, the server
@@ -88,10 +92,55 @@ HTTP server's caller is, by default, anyone who can reach the port.
 - **Stateless by design** (`sessionIdGenerator: undefined`) — no session state is kept in memory
   between requests, so a redeploy or restart can't leak one client's in-flight session to
   another, and there's nothing to invalidate on shutdown.
-- **No CORS headers are set.** This server is designed for direct client-to-server calls (e.g.
-  Claude Code's `.mcp.json` with a `url` + `headers`), not for a browser page to call directly —
-  omitting CORS headers means browsers block cross-origin reads of the response by default, which
-  is the correct posture here since there's no legitimate browser-based caller to support.
+- **`/mcp` itself sets no CORS headers.** It's designed for direct client-to-server calls (e.g.
+  Claude Code's `.mcp.json` with a `url` + `headers`), not for a browser page to call directly, so
+  browsers block cross-origin reads of its responses by default. The OAuth endpoints
+  (`/register`, `/token`, `/revoke`) do allow cross-origin requests -- that's normal for OAuth
+  flows, which are commonly driven from a browser or a client-side app, and none of them can
+  themselves read or write Poster data.
+
+## OAuth authorization server
+
+Some MCP clients (Cowork's connector installer, for one) require a remote server to support
+OAuth discovery and dynamic client registration before they'll use it, rather than accepting a
+static bearer header. `MCP_TRANSPORT=http` mode runs a small, purpose-built OAuth 2.1
+authorization server (`src/oauth/provider.ts`) to satisfy that requirement, without asking you to
+run a separate identity provider or hand-manage per-client secrets.
+
+**The design in one sentence:** dynamic client registration is intentionally left open (that's
+normal for OAuth DCR -- it just creates a client identity, not a grant of access), and the one
+real gate is the `/authorize` step, which only issues a usable authorization code to someone who
+supplies `MCP_HTTP_AUTH_TOKEN` -- the same secret that already gates the static bearer path.
+Concretely:
+
+- **`POST /register` (RFC 7591) is unauthenticated by design.** Anyone can register a client
+  identity; this alone grants no access to Poster data. This mirrors how public OAuth
+  authorization servers work in general -- DCR establishes "an app exists," not "this app may act
+  on your behalf."
+- **`GET /authorize` never exposes the real OAuth parameters to the browser.** The client_id,
+  redirect_uri, PKCE code_challenge, state, etc. are stored server-side keyed by a random,
+  single-use ticket; the rendered HTML form only carries that ticket plus a password field. A
+  request can't be replayed or tampered with by editing form fields, because the form doesn't
+  contain the request.
+- **`POST /authorize/approve` is the actual security boundary.** It compares the submitted secret
+  against `MCP_HTTP_AUTH_TOKEN` with a constant-time comparison; only a match turns the pending
+  ticket into a real, redirect-carrying authorization code. Wrong secrets get a re-rendered form
+  (not a generic error), and the ticket survives a wrong attempt so you can retry -- but a missing
+  or expired ticket is a hard failure, not a silent retry, since a ticket is meant to be single-use
+  once approved.
+- **Authorization codes are single-use and short-lived** (5 minutes), consumed atomically on
+  exchange. **Access tokens live 1 hour; refresh tokens live 90 days and rotate on every use** (the
+  old refresh token stops working the moment a new one is issued) -- standard OAuth hygiene,
+  limiting how long a leaked token stays useful.
+- **The static bearer path and OAuth-issued tokens are verified by the same code path**
+  (`verifyAccessToken`), so there's exactly one place that decides what counts as a valid token,
+  not two independent implementations that could quietly drift apart.
+- **All state is in-memory**, lost on restart/redeploy. For a single-operator deployment this is
+  a deliberate simplification, not an oversight: a client that loses its token just re-authorizes,
+  which costs you one more visit to the approval page, not a security incident.
+- PKCE verification itself (matching `code_verifier` against the stored `code_challenge`) is
+  performed by the MCP SDK's own token handler before our code ever runs, using the well-reviewed
+  `pkce-challenge` package -- we didn't reimplement that comparison ourselves.
 
 ## Recommended operating practice
 
