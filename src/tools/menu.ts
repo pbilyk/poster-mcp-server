@@ -106,13 +106,15 @@ export const menuTools = [
       'exactly the array given here -- include every ingredient that should remain on the dish, not ' +
       "only the ones you're changing, or they may be dropped. Poster does not document whether " +
       'this endpoint merges or fully replaces the list server-side, so if you are relying on this ' +
-      'in production, verify the exact behavior on a low-stakes dish first. Look up the current ' +
-      'ingredient list, weight_flag, and workshop with poster_menu_get_product beforehand -- both ' +
-      "weight_flag and workshop are required here (pass the dish's current values unchanged) " +
-      "because Poster's API rejects the call without them despite documenting both as optional " +
-      '(discovered by live testing -- there may be further undocumented-required fields Poster ' +
-      'has not surfaced yet for other dishes). The response is the updated dish ID only -- call ' +
-      'poster_menu_get_product afterward to confirm the recalculated cost and margin.',
+      "in production, verify the exact behavior on a low-stakes dish first. Poster's API rejects " +
+      "this call without a full set of the dish's other identity fields, despite its own docs " +
+      'marking every one of them optional (discovered by live testing, one "Bad X value" error at ' +
+      'a time) -- call poster_menu_get_product first and pass its weight_flag, workshop, ' +
+      'menu_category_id, product_name, different_spots_prices, product_color (its `color` field), ' +
+      'and nodiscount straight through unchanged. This tool does not intend to change any of those ' +
+      "properties; they're required here only because Poster's API demands them on every update. " +
+      'The response is the updated dish ID only -- call poster_menu_get_product afterward to ' +
+      'confirm the recalculated cost and margin.',
     kind: 'write',
     posterMethod: 'menu.updateDish',
     httpMethod: 'POST',
@@ -122,14 +124,39 @@ export const menuTools = [
         .union([z.literal(0), z.literal(1)])
         .describe(
           "The dish's current weight_flag from poster_menu_get_product (0 = sold by piece, " +
-            '1 = sold by weight). Pass it through unchanged -- this tool does not change how the ' +
-            "dish is sold, but Poster's API requires a valid value on every update call.",
+            '1 = sold by weight). Pass it through unchanged.',
         ),
       workshop: positiveInt.describe(
-        "The dish's current workshop (station) ID from poster_menu_get_product. Pass it through " +
-          "unchanged -- this tool does not change the dish's station, but Poster's API requires a " +
-          'valid value on every update call.',
+        "The dish's current workshop (station) ID from poster_menu_get_product. Pass it through unchanged.",
       ),
+      menu_category_id: positiveInt.describe(
+        "The dish's current menu_category_id from poster_menu_get_product. Pass it through unchanged.",
+      ),
+      product_name: z
+        .string()
+        .min(1)
+        .describe(
+          "The dish's current product_name from poster_menu_get_product. Pass it through unchanged.",
+        ),
+      different_spots_prices: z
+        .union([z.literal(0), z.literal(1)])
+        .describe(
+          "The dish's current different_spots_prices from poster_menu_get_product (0 = same " +
+            'price everywhere, 1 = per-location prices). Pass it through unchanged.',
+        ),
+      product_color: z
+        .string()
+        .min(1)
+        .describe(
+          "The dish's current color from poster_menu_get_product (note: that field is named " +
+            '`color` on the read side, `product_color` here). Pass it through unchanged.',
+        ),
+      nodiscount: z
+        .union([z.literal(0), z.literal(1)])
+        .describe(
+          "The dish's current nodiscount from poster_menu_get_product (0 = discounts can apply, " +
+            '1 = discounts cannot apply). Pass it through unchanged.',
+        ),
       ingredients: techCardIngredient
         .array()
         .min(1)
@@ -147,6 +174,11 @@ export const menuTools = [
         dish_id: input.product_id,
         weight_flag: input.weight_flag,
         workshop: input.workshop,
+        menu_category_id: input.menu_category_id,
+        product_name: input.product_name,
+        different_spots_prices: input.different_spots_prices,
+        product_color: input.product_color,
+        nodiscount: input.nodiscount,
         ingredient: input.ingredients.map((i) => ({
           id: i.ingredient_id,
           type: i.type,
