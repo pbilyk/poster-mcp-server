@@ -106,15 +106,23 @@ export const menuTools = [
       'exactly the array given here -- include every ingredient that should remain on the dish, not ' +
       "only the ones you're changing, or they may be dropped. Poster does not document whether " +
       'this endpoint merges or fully replaces the list server-side, so if you are relying on this ' +
-      'in production, verify the exact behavior on a low-stakes dish first. Look up current ' +
-      'ingredient IDs and weights with poster_menu_get_product beforehand. The response is the ' +
-      'updated dish ID only -- call poster_menu_get_product afterward to confirm the recalculated ' +
-      'cost and margin.',
+      'in production, verify the exact behavior on a low-stakes dish first. Look up the current ' +
+      'ingredient list AND weight_flag with poster_menu_get_product beforehand -- weight_flag is ' +
+      "required here (pass the dish's current value unchanged) because Poster's API rejects the " +
+      'call without it despite documenting it as optional. The response is the updated dish ID ' +
+      'only -- call poster_menu_get_product afterward to confirm the recalculated cost and margin.',
     kind: 'write',
     posterMethod: 'menu.updateDish',
     httpMethod: 'POST',
     inputSchema: {
       product_id: positiveInt.describe('Dish ID to update.'),
+      weight_flag: z
+        .union([z.literal(0), z.literal(1)])
+        .describe(
+          "The dish's current weight_flag from poster_menu_get_product (0 = sold by piece, " +
+            '1 = sold by weight). Pass it through unchanged -- this tool does not change how the ' +
+            "dish is sold, but Poster's API requires a valid value on every update call.",
+        ),
       ingredients: techCardIngredient
         .array()
         .min(1)
@@ -130,6 +138,7 @@ export const menuTools = [
     buildRequest: (input) => ({
       body: {
         dish_id: input.product_id,
+        weight_flag: input.weight_flag,
         ingredient: input.ingredients.map((i) => ({
           id: i.ingredient_id,
           type: i.type,
