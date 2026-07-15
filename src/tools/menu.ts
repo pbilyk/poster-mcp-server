@@ -107,10 +107,12 @@ export const menuTools = [
       "only the ones you're changing, or they may be dropped. Poster does not document whether " +
       'this endpoint merges or fully replaces the list server-side, so if you are relying on this ' +
       'in production, verify the exact behavior on a low-stakes dish first. Look up the current ' +
-      'ingredient list AND weight_flag with poster_menu_get_product beforehand -- weight_flag is ' +
-      "required here (pass the dish's current value unchanged) because Poster's API rejects the " +
-      'call without it despite documenting it as optional. The response is the updated dish ID ' +
-      'only -- call poster_menu_get_product afterward to confirm the recalculated cost and margin.',
+      'ingredient list, weight_flag, and workshop with poster_menu_get_product beforehand -- both ' +
+      "weight_flag and workshop are required here (pass the dish's current values unchanged) " +
+      "because Poster's API rejects the call without them despite documenting both as optional " +
+      '(discovered by live testing -- there may be further undocumented-required fields Poster ' +
+      'has not surfaced yet for other dishes). The response is the updated dish ID only -- call ' +
+      'poster_menu_get_product afterward to confirm the recalculated cost and margin.',
     kind: 'write',
     posterMethod: 'menu.updateDish',
     httpMethod: 'POST',
@@ -123,6 +125,11 @@ export const menuTools = [
             '1 = sold by weight). Pass it through unchanged -- this tool does not change how the ' +
             "dish is sold, but Poster's API requires a valid value on every update call.",
         ),
+      workshop: positiveInt.describe(
+        "The dish's current workshop (station) ID from poster_menu_get_product. Pass it through " +
+          "unchanged -- this tool does not change the dish's station, but Poster's API requires a " +
+          'valid value on every update call.',
+      ),
       ingredients: techCardIngredient
         .array()
         .min(1)
@@ -139,6 +146,7 @@ export const menuTools = [
       body: {
         dish_id: input.product_id,
         weight_flag: input.weight_flag,
+        workshop: input.workshop,
         ingredient: input.ingredients.map((i) => ({
           id: i.ingredient_id,
           type: i.type,
