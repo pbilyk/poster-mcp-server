@@ -142,6 +142,30 @@ describe('transactions tool definitions', () => {
     expect(() => schema.parse({ transactions_id: [] })).toThrow();
   });
 
+  it('passes product sales report dates and spot_id straight through as query params', () => {
+    const tool = find(transactionsTools, 'poster_dash_get_products_sales');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({ date_from: '20250101', date_to: '20250401', spot_id: 1 });
+
+    expect(tool.buildRequest(parsed).query).toEqual({
+      date_from: '20250101',
+      date_to: '20250401',
+      spot_id: 1,
+    });
+  });
+
+  it('rejects a non-YYYYMMDD date for the product sales report', () => {
+    const tool = find(transactionsTools, 'poster_dash_get_products_sales');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ date_from: '2025-01-01' })).toThrow();
+  });
+
+  it('allows an empty product sales report input (all params optional)', () => {
+    const tool = find(transactionsTools, 'poster_dash_get_products_sales');
+    const schema = z.object(tool.inputSchema);
+    expect(schema.parse({})).toEqual({});
+  });
+
   it('sends createTransaction fields straight through as the JSON body', () => {
     const tool = find(transactionsTools, 'poster_transactions_create_transaction');
     expect(tool.kind).toBe('write');
