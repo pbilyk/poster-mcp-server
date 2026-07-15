@@ -164,6 +164,12 @@ Concretely:
   "can close out payments and delete them" — those are two different decisions. If your use case
   is only building/adjusting orders (not closing or deleting them), keep `POSTER_ALLOW_DELETE`
   off and leave those two tools unregistered.
+- **`poster_menu_update_dish_ingredients` edits a dish's recipe, not a single order** — a mistake
+  here silently skews food cost and margin for every future sale of that dish until someone
+  notices, not just one transaction. It replaces Poster's whole stored ingredient list for the
+  dish with exactly what's given, and Poster does not document whether the underlying
+  `menu.updateDish` call merges or fully overwrites server-side, so treat it as full-replace and
+  verify on a low-stakes dish before relying on it in production.
 
 ## Reporting a vulnerability
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import { clientsTools } from '../src/tools/clients.js';
+import { menuTools } from '../src/tools/menu.js';
 import { storageTools } from '../src/tools/storage.js';
 import { transactionsTools } from '../src/tools/transactions.js';
 import type { ErasedToolDefinition } from '../src/tools/types.js';
@@ -37,6 +38,64 @@ describe('clients tool definitions', () => {
     const tool = find(clientsTools, 'poster_clients_remove_client');
     expect(tool.annotations?.destructiveHint).toBe(true);
     expect(tool.kind).toBe('delete');
+  });
+});
+
+describe('menu tool definitions', () => {
+  it('queries a single product by ID', () => {
+    const tool = find(menuTools, 'poster_menu_get_product');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({ product_id: 1663 });
+
+    expect(tool.buildRequest(parsed).query).toEqual({ product_id: 1663 });
+  });
+
+  it('maps ingredient fields to the Poster tech-card shape and defaults lock/clear to 0', () => {
+    const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
+    expect(tool.kind).toBe('write');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      product_id: 1663,
+      ingredients: [{ ingredient_id: 42, type: 1, brutto: 45, netto: 45 }],
+    });
+
+    const request = tool.buildRequest(parsed);
+
+    expect(request.body).toEqual({
+      dish_id: 1663,
+      ingredient: [{ id: 42, type: 1, brutto: 45, netto: 45, lock: 0, clear: 0 }],
+    });
+  });
+
+  it('allows overriding lock and clear per ingredient', () => {
+    const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      product_id: 1663,
+      ingredients: [{ ingredient_id: 42, type: 2, brutto: 45, netto: 45, lock: 1, clear: 1 }],
+    });
+
+    expect(tool.buildRequest(parsed).body).toMatchObject({
+      ingredient: [{ id: 42, type: 2, brutto: 45, netto: 45, lock: 1, clear: 1 }],
+    });
+  });
+
+  it('rejects an empty ingredient list and an out-of-range type', () => {
+    const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
+    const schema = z.object(tool.inputSchema);
+
+    expect(() => schema.parse({ product_id: 1663, ingredients: [] })).toThrow();
+    expect(() =>
+      schema.parse({
+        product_id: 1663,
+        ingredients: [{ ingredient_id: 42, type: 3, brutto: 45, netto: 45 }],
+      }),
+    ).toThrow();
+  });
+
+  it('is not destructive-hinted -- it edits a recipe, not deletes data', () => {
+    const tool = find(menuTools, 'poster_menu_update_dish_ingredients');
+    expect(tool.annotations?.destructiveHint).toBe(false);
   });
 });
 
