@@ -2,6 +2,43 @@ import { z } from 'zod';
 import { positiveInt } from '../schemas/common.js';
 import { defineTool } from './types.js';
 
+/**
+ * Poster's own tech-card element type, distinct from the broader `type` enum used elsewhere
+ * (e.g. storage movements): here 1 = raw ingredient, 2 = semi-finished product ("prepack").
+ */
+const techCardIngredientType = z
+  .union([z.literal(1), z.literal(2)])
+  .describe('Tech-card element type: 1 = raw ingredient, 2 = semi-finished product (prepack).');
+
+const techCardIngredient = z.object({
+  ingredient_id: positiveInt.describe(
+    'Ingredient or semi-finished product ID (see poster_menu_get_product or poster_storage_get_leftovers). Name-based lookup is not supported -- resolve the ID first rather than guessing by name.',
+  ),
+  type: techCardIngredientType,
+  brutto: z.coerce
+    .number()
+    .nonnegative()
+    .describe("Gross weight/volume in the ingredient's unit (e.g. grams)."),
+  netto: z.coerce
+    .number()
+    .nonnegative()
+    .describe("Net weight/volume after prep loss, in the ingredient's unit."),
+  lock: z
+    .union([z.literal(0), z.literal(1)])
+    .optional()
+    .default(0)
+    .describe(
+      'Whether Poster keeps brutto/netto chained by ratio for future edits in its own UI: 0 = independent (default), 1 = chained. Both values are always sent explicitly either way -- this only affects Poster\'s own "chain" toggle behavior afterward, not what gets saved now.',
+    ),
+  clear: z
+    .union([z.literal(0), z.literal(1)])
+    .optional()
+    .default(0)
+    .describe(
+      'Whether this ingredient undergoes the "clean" prep step (e.g. peeling) before cooking: 0 = no (default), 1 = yes. Poster\'s public API does not expose the cook/fry/stew/bake prep flags for this endpoint.',
+    ),
+});
+
 export const menuTools = [
   defineTool({
     name: 'poster_menu_get_categories',
@@ -39,6 +76,69 @@ export const menuTools = [
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { category_id: input.category_id, type: input.type },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_product',
+    title: 'Get a product or dish (with tech card)',
+    description:
+      'Retrieves the full properties of a single product or dish by ID, including its tech-card ' +
+      'ingredient list (brutto/netto/cost per ingredient) and overall cost/cost_netto. Use this ' +
+      'before and after poster_menu_update_dish_ingredients to look up current ingredient IDs and ' +
+      'to confirm the recalculated cost after an edit.',
+    kind: 'read',
+    posterMethod: 'menu.getProduct',
+    httpMethod: 'GET',
+    inputSchema: {
+      product_id: positiveInt.describe('Product or dish ID.'),
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    buildRequest: (input) => ({ query: { product_id: input.product_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_dish_ingredients',
+    title: "Edit a dish's tech card (ingredients)",
+    description:
+      "Sets a dish's tech-card ingredient list (brutto/netto weights per ingredient). Requires " +
+      'POSTER_ALLOW_WRITE=true. This replaces the ingredient list Poster stores for the dish with ' +
+      'exactly the array given here -- include every ingredient that should remain on the dish, not ' +
+      "only the ones you're changing, or they may be dropped. Poster does not document whether " +
+      'this endpoint merges or fully replaces the list server-side, so if you are relying on this ' +
+      'in production, verify the exact behavior on a low-stakes dish first. Look up current ' +
+      'ingredient IDs and weights with poster_menu_get_product beforehand. The response is the ' +
+      'updated dish ID only -- call poster_menu_get_product afterward to confirm the recalculated ' +
+      'cost and margin.',
+    kind: 'write',
+    posterMethod: 'menu.updateDish',
+    httpMethod: 'POST',
+    inputSchema: {
+      product_id: positiveInt.describe('Dish ID to update.'),
+      ingredients: techCardIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete tech-card ingredient list to set on this dish.'),
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    buildRequest: (input) => ({
+      body: {
+        dish_id: input.product_id,
+        ingredient: input.ingredients.map((i) => ({
+          id: i.ingredient_id,
+          type: i.type,
+          brutto: i.brutto,
+          netto: i.netto,
+          lock: i.lock,
+          clear: i.clear,
+        })),
+      },
     }),
   }),
 ];
