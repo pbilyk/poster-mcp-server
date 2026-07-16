@@ -156,12 +156,28 @@ describe('storage tool definitions', () => {
     expect(tool.annotations?.destructiveHint).toBe(true);
   });
 
-  it('passes supply list dates straight through and never sends storage_id to Poster', () => {
+  it('passes supply list dates straight through and never sends storage_id/account_id to Poster', () => {
     const tool = find(storageTools, 'poster_storage_get_supplies');
     const schema = z.object(tool.inputSchema);
-    const parsed = schema.parse({ dateFrom: '20250101', dateTo: '20250401', storage_id: 2 });
+    const parsed = schema.parse({
+      dateFrom: '20250101',
+      dateTo: '20250401',
+      storage_id: [2, 7],
+      account_id: [1],
+      unpaid_only: true,
+    });
 
     expect(tool.buildRequest(parsed).query).toEqual({ dateFrom: '20250101', dateTo: '20250401' });
+  });
+
+  it('requires storage_id and account_id to be non-empty arrays when given', () => {
+    const tool = find(storageTools, 'poster_storage_get_supplies');
+    const schema = z.object(tool.inputSchema);
+
+    expect(() => schema.parse({ storage_id: [] })).toThrow();
+    expect(() => schema.parse({ account_id: [] })).toThrow();
+    expect(schema.parse({ storage_id: [2] }).storage_id).toEqual([2]);
+    expect(schema.parse({ account_id: [1] }).account_id).toEqual([1]);
   });
 
   it('allows an empty supply list input (all params optional)', () => {
