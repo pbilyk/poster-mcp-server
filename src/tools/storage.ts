@@ -20,7 +20,10 @@ const writeOffIngredient = z.object({
 /** Poster's binding_type enum on finance.getTransactions -- 12 means the transaction pays off a supply. */
 const FINANCE_BINDING_TYPE_SUPPLY = 12;
 
-type PaymentStatus = 'paid' | 'unpaid' | 'unknown';
+/** Amounts within a kopiyka of zero count as fully settled -- guards against float noise, not real debt. */
+const PAID_EPSILON = 0.01;
+
+type PaymentStatus = 'paid' | 'partially_paid' | 'unpaid' | 'unknown';
 
 interface RawSupply {
   supply_id?: unknown;
@@ -39,6 +42,7 @@ interface RawSupply {
 interface RawFinanceTransaction {
   binding_type?: unknown;
   binding_id?: unknown;
+  amount?: unknown;
 }
 
 /** Poster's supply sums are documented in minor currency units (cents); converts to major units. */
@@ -46,6 +50,10 @@ function toMajorUnits(value: unknown): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const n = Number(value);
   return Number.isFinite(n) ? Math.round(n) / 100 : undefined;
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function toYmd(date: Date): string {
@@ -60,28 +68,37 @@ function dateToYmd(date: string): string {
   return date.slice(0, 10).replace(/-/g, '');
 }
 
-/**
- * Resolves payment status for supplies whose own `account_id` was null at creation (i.e. not
- * paid immediately) by cross-referencing finance.getTransactions: Poster's docs give
- * binding_type=12 as "supply" and binding_id as the linked supply_id, so an expenditure
- * transaction bearing that link means the supply was paid later. Bounds the finance query to
- * [earliest candidate date, today] so it also catches payments recorded after the supplies
- * query's own dateTo. Falls back to "unknown" for every candidate if the finance call itself
- * fails, rather than failing the whole tool call over a secondary lookup.
- */
-async function resolvePaymentStatuses(
-  candidates: { supply_id: number; date: string }[],
-  client: PosterClient,
-): Promise<Map<number, PaymentStatus>> {
-  const statuses = new Map<number, PaymentStatus>();
-  if (candidates.length === 0) return statuses;
+interface PaidAmounts {
+  /** Total paid so far per supply_id, in major units, summed across every matching transaction
+   *  (a supply can be settled via more than one partial payment). */
+  bySupplyId: Map<number, number>;
+  /** True if the finance.getTransactions cross-check itself failed -- callers must treat debt/
+   *  payment_status as unknown rather than assuming unpaid when this is set. */
+  failed: boolean;
+}
 
-  const earliestDate = candidates.reduce(
-    (min, c) => (c.date < min ? c.date : min),
-    candidates[0]!.date,
+/**
+ * Sums finance.getTransactions expenditures linked to each supply via Poster's documented
+ * binding_type=12 ("supply") / binding_id=<supply_id> pairing, in one batched call bounded to
+ * [earliest supply date, today] -- wide enough to also catch payments recorded after the
+ * supplies query's own dateTo. A supply's own `account_id` is deliberately NOT treated as a
+ * payment signal here: it identifies which of the account holder's own payer accounts the supply
+ * is billed against (there can be more than one), not whether it has been paid -- an earlier
+ * version of this tool conflated the two, which is why every supply is cross-checked here
+ * regardless of whether it has an account_id.
+ */
+async function resolvePaidAmounts(
+  supplies: { supply_id: number; date: string }[],
+  client: PosterClient,
+): Promise<PaidAmounts> {
+  const bySupplyId = new Map<number, number>();
+  if (supplies.length === 0) return { bySupplyId, failed: false };
+
+  const earliestDate = supplies.reduce(
+    (min, s) => (s.date < min ? s.date : min),
+    supplies[0]!.date,
   );
 
-  let paidSupplyIds: Set<number>;
   try {
     const transactions = await client.call({
       method: 'finance.getTransactions',
@@ -89,20 +106,16 @@ async function resolvePaymentStatuses(
       query: { dateFrom: dateToYmd(earliestDate), dateTo: toYmd(new Date()), type: 0 },
     });
     const list = Array.isArray(transactions) ? (transactions as RawFinanceTransaction[]) : [];
-    paidSupplyIds = new Set(
-      list
-        .filter((t) => Number(t.binding_type) === FINANCE_BINDING_TYPE_SUPPLY)
-        .map((t) => Number(t.binding_id)),
-    );
+    for (const t of list) {
+      if (Number(t.binding_type) !== FINANCE_BINDING_TYPE_SUPPLY) continue;
+      const supplyId = Number(t.binding_id);
+      const paid = Math.abs(toMajorUnits(t.amount) ?? 0);
+      bySupplyId.set(supplyId, (bySupplyId.get(supplyId) ?? 0) + paid);
+    }
+    return { bySupplyId, failed: false };
   } catch {
-    for (const c of candidates) statuses.set(c.supply_id, 'unknown');
-    return statuses;
+    return { bySupplyId, failed: true };
   }
-
-  for (const c of candidates) {
-    statuses.set(c.supply_id, paidSupplyIds.has(c.supply_id) ? 'paid' : 'unpaid');
-  }
-  return statuses;
 }
 
 export const storageTools = [
@@ -155,24 +168,35 @@ export const storageTools = [
       'Lists stock supply deliveries in a date range, for drafting a supplier payment report. ' +
       'dateFrom/dateTo are in YYYYMMDD format, both optional -- omitting both returns every ' +
       'supply on the account (Poster\'s own "all time" default), which can be large, so prefer ' +
-      "passing at least dateFrom. storage_id filters client-side after fetching -- Poster's " +
-      "storage.getSupplies has no server-side storage filter. Deleted supplies (Poster's own " +
-      'soft-delete flag) are always excluded. supplier_name and storage_name come straight from ' +
-      "Poster's response -- storage.getSupplies already embeds them, so no extra lookup is made " +
-      '(poster_storage_get_suppliers exists for reconciliation/contact lookups, not for joining ' +
-      'here). sum/sum_netto are supply_sum/supply_sum_netto converted from minor currency units ' +
-      "(cents, per Poster's docs) to major units by dividing by 100 -- this conversion is based " +
-      "on Poster's documentation, not yet live-verified against a real account (Poster's own docs " +
-      'show the single-supply detail endpoint returning the same amount already in major units, ' +
-      "one endpoint's worth of drift ahead of this one), so sanity-check the first real result's " +
-      "totals against Poster's admin UI before trusting this for a payment report. payment_status " +
-      'is derived, not a Poster field: "paid" when the supply\'s account_id was set at creation ' +
-      "(paid immediately from that account, per Poster's docs on storage.createSupply), or when a " +
-      'later finance.getTransactions expenditure is found linked to it via the documented ' +
-      'binding_type=12 ("supply") / binding_id=<supply_id> pairing; "unpaid" when account_id is ' +
-      'unset and no such linked transaction is found; "unknown" only if that secondary ' +
-      'finance.getTransactions lookup itself fails. No storage-to-legal-entity grouping is done ' +
-      'here -- that grouping/ordering logic belongs in the caller.',
+      'passing at least dateFrom. storage_id and account_id filter client-side after fetching -- ' +
+      "Poster's storage.getSupplies has no server-side filter for either. account_id is the " +
+      "account holder's own payer/settlement account the supply is billed against (an account can " +
+      'have more than one, e.g. separate accounts per legal entity) -- see ' +
+      'poster_finance_get_accounts for account_id/name pairs; it is NOT a payment-completion flag ' +
+      "(a supply can carry an account_id and still be entirely unpaid). Deleted supplies (Poster's " +
+      'own soft-delete flag) are always excluded. supplier_name and storage_name come straight ' +
+      "from Poster's response -- storage.getSupplies already embeds them, so no extra lookup is " +
+      'made (poster_storage_get_suppliers exists for reconciliation/contact lookups, not for ' +
+      'joining here). sum/sum_netto are supply_sum/supply_sum_netto converted from minor currency ' +
+      "units (cents, per Poster's docs) to major units by dividing by 100 -- this conversion is " +
+      "based on Poster's documentation, not yet live-verified against a real account (Poster's " +
+      'own docs show the single-supply detail endpoint returning the same amount already in ' +
+      "major units, one endpoint's worth of drift ahead of this one), so sanity-check the first " +
+      "real result's totals against Poster's admin UI before trusting this for a payment report. " +
+      'debt_sum and payment_status are derived, not Poster fields: every finance.getTransactions ' +
+      'expenditure linked to a supply via the documented binding_type=12 ("supply") / ' +
+      'binding_id=<supply_id> pairing is summed (a supply can be settled through more than one ' +
+      'partial payment) and subtracted from supply_sum to get debt_sum (floored at 0); ' +
+      'payment_status is "paid" when debt_sum is ~0, "partially_paid" when some but not all of ' +
+      'supply_sum has been paid, "unpaid" when nothing has, and "unknown" -- with debt_sum absent ' +
+      '-- only if that finance.getTransactions cross-check itself fails, in which case unpaid_only ' +
+      'is NOT applied (an uncertain result is returned in full rather than silently hidden). Set ' +
+      'unpaid_only=true to filter to debt_sum > 0 directly. No storage/account-to-legal-entity ' +
+      'grouping is done here -- that grouping/ordering logic belongs in the caller. (An internal ' +
+      'admin-panel endpoint, /listings/calculations_supplies/data, exposes a similar report with a ' +
+      'server-computed debt_sum, but it requires a logged-in admin session cookie -- confirmed by ' +
+      "probing it, it rejects this server's API token outright -- so it is deliberately not used " +
+      'here; this tool computes debt_sum itself from the public, token-authenticated API instead.)',
     kind: 'read',
     posterMethod: 'storage.getSupplies',
     httpMethod: 'GET',
@@ -180,8 +204,21 @@ export const storageTools = [
       dateFrom: dateYmdCompact.optional().describe('Start date, YYYYMMDD, inclusive.'),
       dateTo: dateYmdCompact.optional().describe('End date, YYYYMMDD, inclusive.'),
       storage_id: positiveInt
+        .array()
+        .min(1)
         .optional()
-        .describe('Only return supplies to this storage. Filtered client-side.'),
+        .describe('Only return supplies to these storages. Filtered client-side.'),
+      account_id: positiveInt
+        .array()
+        .min(1)
+        .optional()
+        .describe(
+          'Only return supplies billed against these payer accounts. Filtered client-side.',
+        ),
+      unpaid_only: z
+        .boolean()
+        .optional()
+        .describe('Only return supplies with an outstanding debt_sum > 0.'),
     },
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
@@ -189,30 +226,33 @@ export const storageTools = [
     }),
     transformResponse: async (result, input, client) => {
       const rawList = Array.isArray(result) ? (result as RawSupply[]) : [];
+      const storageIds = input.storage_id ? new Set(input.storage_id) : undefined;
+      const accountIds = input.account_id ? new Set(input.account_id) : undefined;
 
-      const active = rawList.filter((s) => s.delete !== '1');
-      const filtered =
-        input.storage_id === undefined
-          ? active
-          : active.filter((s) => Number(s.storage_id) === input.storage_id);
+      const filtered = rawList.filter((s) => {
+        if (s.delete === '1') return false;
+        if (storageIds && !storageIds.has(Number(s.storage_id))) return false;
+        if (accountIds && !accountIds.has(Number(s.account_id))) return false;
+        return true;
+      });
 
-      const directlyPaid = new Set<number>();
-      const candidates: { supply_id: number; date: string }[] = [];
-      for (const s of filtered) {
+      const paid = await resolvePaidAmounts(
+        filtered.map((s) => ({ supply_id: Number(s.supply_id), date: String(s.date) })),
+        client,
+      );
+
+      const mapped = filtered.map((s) => {
         const supplyId = Number(s.supply_id);
-        if (s.account_id) {
-          directlyPaid.add(supplyId);
-        } else {
-          candidates.push({ supply_id: supplyId, date: String(s.date) });
-        }
-      }
-      const crossChecked = await resolvePaymentStatuses(candidates, client);
-
-      return filtered.map((s) => {
-        const supplyId = Number(s.supply_id);
-        const payment_status: PaymentStatus = directlyPaid.has(supplyId)
-          ? 'paid'
-          : (crossChecked.get(supplyId) ?? 'unknown');
+        const supplySum = toMajorUnits(s.supply_sum) ?? 0;
+        const paidSoFar = paid.bySupplyId.get(supplyId) ?? 0;
+        const debtSum = paid.failed ? undefined : Math.max(0, round2(supplySum - paidSoFar));
+        const payment_status: PaymentStatus = paid.failed
+          ? 'unknown'
+          : debtSum! <= PAID_EPSILON
+            ? 'paid'
+            : paidSoFar > 0
+              ? 'partially_paid'
+              : 'unpaid';
 
         return {
           supply_id: supplyId,
@@ -221,12 +261,18 @@ export const storageTools = [
           supplier_name: s.supplier_name,
           storage_id: Number(s.storage_id),
           storage_name: s.storage_name,
+          account_id: s.account_id ? Number(s.account_id) : undefined,
           sum: toMajorUnits(s.supply_sum),
           sum_netto: toMajorUnits(s.supply_sum_netto),
           comment: s.supply_comment,
+          debt_sum: debtSum,
           payment_status,
         };
       });
+
+      return input.unpaid_only && !paid.failed
+        ? mapped.filter((m) => (m.debt_sum ?? 0) > PAID_EPSILON)
+        : mapped;
     },
   }),
 
