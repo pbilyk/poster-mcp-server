@@ -8,7 +8,11 @@ services:
   - type: web
     name: poster-mcp-server
     runtime: node
-    plan: free
+    # Free instances spin down after 15 min idle and lose all in-memory state on every wake --
+    # including this server's OAuth-issued tokens (see SECURITY.md), which breaks connectors like
+    # Cowork that rely on a saved refresh token rather than re-authorizing by hand each time.
+    # `starter` (or higher) keeps the instance running so that state survives.
+    plan: starter
     buildCommand: npm ci && npm run build
     startCommand: node dist/index.js
     healthCheckPath: /healthz
