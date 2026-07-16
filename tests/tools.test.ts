@@ -155,6 +155,33 @@ describe('storage tool definitions', () => {
     expect(tool.kind).toBe('delete');
     expect(tool.annotations?.destructiveHint).toBe(true);
   });
+
+  it('passes supply list dates straight through and never sends storage_id to Poster', () => {
+    const tool = find(storageTools, 'poster_storage_get_supplies');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({ dateFrom: '20250101', dateTo: '20250401', storage_id: 2 });
+
+    expect(tool.buildRequest(parsed).query).toEqual({ dateFrom: '20250101', dateTo: '20250401' });
+  });
+
+  it('allows an empty supply list input (all params optional)', () => {
+    const tool = find(storageTools, 'poster_storage_get_supplies');
+    const schema = z.object(tool.inputSchema);
+    expect(schema.parse({})).toEqual({});
+  });
+
+  it('rejects a non-YYYYMMDD date for the supply list', () => {
+    const tool = find(storageTools, 'poster_storage_get_supplies');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ dateFrom: '2025-01-01' })).toThrow();
+  });
+
+  it('takes no parameters for the supplier list', () => {
+    const tool = find(storageTools, 'poster_storage_get_suppliers');
+    const schema = z.object(tool.inputSchema);
+    expect(schema.parse({})).toEqual({});
+    expect(tool.buildRequest({})).toEqual({});
+  });
 });
 
 describe('transactions tool definitions', () => {

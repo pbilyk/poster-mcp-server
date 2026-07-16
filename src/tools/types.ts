@@ -1,6 +1,6 @@
 import type { ZodRawShape, z } from 'zod';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
-import type { HttpMethod, QueryValue } from '../posterClient.js';
+import type { HttpMethod, PosterClient, QueryValue } from '../posterClient.js';
 
 export type ToolKind = 'read' | 'write' | 'delete';
 
@@ -24,11 +24,20 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   kind: ToolKind;
   annotations?: ToolAnnotations;
   buildRequest: (input: ShapeOutput<Shape>) => PosterRequest;
+  /**
+   * Optional response post-processing hook, for tools that need more than a single
+   * request/response round-trip (client-side filtering, unit normalization, or composing in
+   * further `client.call`s -- e.g. resolving a linked entity Poster doesn't join server-side).
+   * Absent on every tool that doesn't need it, in which case the raw Poster response passes
+   * through unchanged, exactly as before this hook existed.
+   */
+  transformResponse?: (result: unknown, input: ShapeOutput<Shape>, client: PosterClient) => unknown;
 }
 
 /** A `ToolDefinition` with its input type erased, for storage in a heterogeneous registry array. */
-export type ErasedToolDefinition = Omit<ToolDefinition, 'buildRequest'> & {
+export type ErasedToolDefinition = Omit<ToolDefinition, 'buildRequest' | 'transformResponse'> & {
   buildRequest: (input: unknown) => PosterRequest;
+  transformResponse?: (result: unknown, input: unknown, client: PosterClient) => unknown;
 };
 
 /**
@@ -42,5 +51,9 @@ export function defineTool<Shape extends ZodRawShape>(
   return {
     ...definition,
     buildRequest: (input: unknown) => definition.buildRequest(input as ShapeOutput<Shape>),
+    transformResponse: definition.transformResponse
+      ? (result: unknown, input: unknown, client: PosterClient) =>
+          definition.transformResponse!(result, input as ShapeOutput<Shape>, client)
+      : undefined,
   };
 }

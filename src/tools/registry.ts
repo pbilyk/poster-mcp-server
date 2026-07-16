@@ -53,12 +53,16 @@ export function registerTools(
         const request = def.buildRequest(input);
 
         try {
-          const result = await client.call({
+          const rawResult = await client.call({
             method: def.posterMethod,
             httpMethod: def.httpMethod,
             query: request.query,
             body: request.body,
           });
+
+          const result = def.transformResponse
+            ? await def.transformResponse(rawResult, input, client)
+            : rawResult;
 
           if (config.auditLog) {
             logger.audit('tool_call', {
