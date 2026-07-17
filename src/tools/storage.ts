@@ -291,6 +291,40 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_get_write_offs',
+    title: 'List stock write-offs (Списання)',
+    description:
+      'Lists ingredient/stock write-off (waste) records in a date range. Covers both manual ' +
+      'write-offs (created via poster_storage_create_write_off) and non-manual ones Poster ' +
+      'records itself (e.g. stock transfers between storages) -- see the `type` field: 1 = ' +
+      'waste, 2 = manual waste, 4 = transfer. cost/cost_netto are in minor currency units (e.g. ' +
+      "cents), per Poster's docs, and are not converted here (unlike " +
+      "poster_storage_get_supplies' sum/sum_netto, which are).",
+    kind: 'read',
+    posterMethod: 'storage.getIngredientWriteOff',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to one month ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+      storage_id: positiveInt.optional().describe('Only return write-offs from this storage.'),
+      ingredient_id: positiveInt.optional().describe('Only return write-offs of this ingredient.'),
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    buildRequest: (input) => ({
+      query: {
+        dateFrom: input.date_from,
+        dateTo: input.date_to,
+        storage_id: input.storage_id,
+        ingredient_id: input.ingredient_id,
+      },
+    }),
+  }),
+
+  defineTool({
     name: 'poster_storage_create_supply',
     title: 'Record a stock supply',
     description:
