@@ -198,6 +198,36 @@ describe('storage tool definitions', () => {
     expect(schema.parse({})).toEqual({});
     expect(tool.buildRequest({})).toEqual({});
   });
+
+  it("translates write-off list dates to Poster's camelCase query params", () => {
+    const tool = find(storageTools, 'poster_storage_get_write_offs');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      date_from: '20250101',
+      date_to: '20250401',
+      storage_id: 2,
+      ingredient_id: 42,
+    });
+
+    expect(tool.buildRequest(parsed).query).toEqual({
+      dateFrom: '20250101',
+      dateTo: '20250401',
+      storage_id: 2,
+      ingredient_id: 42,
+    });
+  });
+
+  it('rejects a non-YYYYMMDD date for the write-off list', () => {
+    const tool = find(storageTools, 'poster_storage_get_write_offs');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ date_from: '2025-01-01' })).toThrow();
+  });
+
+  it('allows an empty write-off list input (all params optional)', () => {
+    const tool = find(storageTools, 'poster_storage_get_write_offs');
+    const schema = z.object(tool.inputSchema);
+    expect(schema.parse({})).toEqual({});
+  });
 });
 
 describe('transactions tool definitions', () => {
