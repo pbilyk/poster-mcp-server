@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { positiveInt } from '../schemas/common.js';
+import { dateYmd, positiveInt } from '../schemas/common.js';
 import { defineTool } from './types.js';
 
 export const clientsTools = [
@@ -35,7 +35,6 @@ export const clientsTools = [
         .describe('Property to sort by. Defaults to client_id.'),
       sort: z.enum(['asc', 'desc']).optional(),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: {
         num: input.num,
@@ -58,7 +57,6 @@ export const clientsTools = [
     inputSchema: {
       id: positiveInt.describe('Customer ID.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({ query: { id: input.id } }),
   }),
 
@@ -70,7 +68,6 @@ export const clientsTools = [
     posterMethod: 'clients.getGroups',
     httpMethod: 'GET',
     inputSchema: {},
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: () => ({}),
   }),
 
@@ -87,17 +84,8 @@ export const clientsTools = [
       client_groups_id_client: positiveInt.optional(),
       phone: z.string().min(1).max(32).optional(),
       email: z.string().email().max(255).optional(),
-      birthday: z
-        .string()
-        .regex(/^\d{4}-\d{2}-\d{2}$/)
-        .optional(),
+      birthday: dateYmd.optional(),
       comment: z.string().max(2000).optional(),
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
     },
     buildRequest: (input) => ({ body: input }),
   }),
@@ -116,12 +104,7 @@ export const clientsTools = [
       email: z.string().email().max(255).optional(),
       comment: z.string().max(2000).optional(),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    idempotent: true,
     buildRequest: (input) => {
       const { client_id, ...rest } = input;
       return { query: { client_id }, body: rest };
@@ -140,12 +123,6 @@ export const clientsTools = [
       clientId: positiveInt,
       points: z.coerce.number().int().describe('Positive to add points, negative to subtract.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
     buildRequest: (input) => ({ query: { clientId: input.clientId, points: input.points } }),
   }),
 
@@ -160,12 +137,7 @@ export const clientsTools = [
     inputSchema: {
       id: positiveInt,
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    idempotent: true,
     buildRequest: (input) => ({ query: { id: input.id } }),
   }),
 ];
