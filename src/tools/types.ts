@@ -22,7 +22,12 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
   httpMethod: HttpMethod;
   /** Governs which env flags must be set for this tool to be registered at all. */
   kind: ToolKind;
-  annotations?: ToolAnnotations;
+  /**
+   * Whether repeating the same call yields the same end state (MCP idempotentHint). Every other
+   * annotation hint is derived from `kind` (see `deriveAnnotations`) so the two can't drift.
+   * Defaults to true for read tools and false for write/delete tools.
+   */
+  idempotent?: boolean;
   buildRequest: (input: ShapeOutput<Shape>) => PosterRequest;
   /**
    * Optional response post-processing hook, for tools that need more than a single
@@ -36,9 +41,26 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
 
 /** A `ToolDefinition` with its input type erased, for storage in a heterogeneous registry array. */
 export type ErasedToolDefinition = Omit<ToolDefinition, 'buildRequest' | 'transformResponse'> & {
+  /** Derived from `kind` (plus `idempotent`) by `defineTool` -- never hand-written per tool. */
+  annotations: ToolAnnotations;
   buildRequest: (input: unknown) => PosterRequest;
   transformResponse?: (result: unknown, input: unknown, client: PosterClient) => unknown;
 };
+
+/**
+ * Every MCP annotation hint except idempotency follows mechanically from a tool's `kind`, so it
+ * is computed here rather than restated per tool (where the two used to be free to drift):
+ * read tools are read-only, delete tools are destructive, and everything talks to a remote
+ * Poster account (openWorldHint).
+ */
+function deriveAnnotations(kind: ToolKind, idempotent: boolean | undefined): ToolAnnotations {
+  return {
+    readOnlyHint: kind === 'read',
+    destructiveHint: kind === 'delete',
+    idempotentHint: idempotent ?? kind === 'read',
+    openWorldHint: true,
+  };
+}
 
 /**
  * The one sanctioned unsafe cast in this module: `input` was validated against `Shape` by the
@@ -50,6 +72,7 @@ export function defineTool<Shape extends ZodRawShape>(
 ): ErasedToolDefinition {
   return {
     ...definition,
+    annotations: deriveAnnotations(definition.kind, definition.idempotent),
     buildRequest: (input: unknown) => definition.buildRequest(input as ShapeOutput<Shape>),
     transformResponse: definition.transformResponse
       ? (result: unknown, input: unknown, client: PosterClient) =>

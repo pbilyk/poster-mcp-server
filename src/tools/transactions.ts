@@ -28,7 +28,6 @@ export const transactionsTools = [
       per_page: perPage,
       page,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: {
         date_from: input.date_from,
@@ -53,7 +52,6 @@ export const transactionsTools = [
         .max(100)
         .describe('Order (transaction) IDs to fetch line items for.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { transactions_id: input.transactions_id.join(',') },
     }),
@@ -80,7 +78,6 @@ export const transactionsTools = [
         .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
       spot_id: positiveInt.optional().describe('Limit the report to a single location.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { date_from: input.date_from, date_to: input.date_to, spot_id: input.spot_id },
     }),
@@ -104,7 +101,6 @@ export const transactionsTools = [
         .optional()
         .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     // Poster's own query param names for this endpoint are camelCase (dateFrom/dateTo), unlike
     // dash.getProductsSales' snake_case date_from/date_to just above -- that inconsistency is
     // Poster's API, not ours, so it's translated here rather than exposed to the tool caller.
@@ -131,12 +127,6 @@ export const transactionsTools = [
         .union([z.literal(1), z.literal(2), z.literal(3)])
         .optional()
         .describe('Order type: 1 = dine-in, 2 = takeout, 3 = delivery. Defaults to dine-in.'),
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
     },
     buildRequest: (input) => ({ body: input }),
   }),
@@ -168,12 +158,6 @@ export const transactionsTools = [
         .describe('Override cost for this line item. Omit to use the product default.'),
       guest_number: positiveInt.optional().describe('Guest number, to split items across guests.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
     buildRequest: (input) => ({
       body: {
         spot_id: input.spot_id,
@@ -204,12 +188,7 @@ export const transactionsTools = [
       modification: dishModification.array().max(50).optional().describe('Dish modifications.'),
       count: z.coerce.number().min(0).describe('New quantity. 0 removes the line item.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    idempotent: true,
     buildRequest: (input) => ({
       body: {
         spot_id: input.spot_id,
@@ -238,12 +217,7 @@ export const transactionsTools = [
       modificator_id: positiveInt.optional().describe('Product modifier ID.'),
       modification: dishModification.array().max(50).optional().describe('Dish modifications.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    idempotent: true,
     buildRequest: (input) => ({
       body: {
         spot_id: input.spot_id,
@@ -290,12 +264,6 @@ export const transactionsTools = [
         .describe('Print a fiscal receipt: 0 = no, 1 = yes. Defaults to 0.'),
       payment_method_id: positiveInt.optional().describe('Custom payment method ID.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
-    },
     buildRequest: (input) => ({ body: input }),
   }),
 
@@ -312,12 +280,7 @@ export const transactionsTools = [
       transaction_id: positiveInt.describe('Order ID.'),
       user_id: positiveInt.optional().describe('Employee ID.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    idempotent: true,
     buildRequest: (input) => ({ body: input }),
   }),
 ];

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
+import { allToolDefinitions } from '../src/tools/index.js';
 import { clientsTools } from '../src/tools/clients.js';
 import { menuTools } from '../src/tools/menu.js';
 import { storageTools } from '../src/tools/storage.js';
@@ -398,5 +399,24 @@ describe('transactions tool definitions', () => {
       reason: 2,
     });
     expect(parsed.reason).toBe(2);
+  });
+});
+
+describe('annotation derivation across every registered tool', () => {
+  it('derives readOnlyHint, destructiveHint, and openWorldHint mechanically from kind', () => {
+    for (const tool of allToolDefinitions) {
+      expect(tool.annotations, tool.name).toEqual({
+        readOnlyHint: tool.kind === 'read',
+        destructiveHint: tool.kind === 'delete',
+        idempotentHint: expect.any(Boolean) as boolean,
+        openWorldHint: true,
+      });
+    }
+  });
+
+  it('read tools are always idempotent-hinted', () => {
+    for (const tool of allToolDefinitions.filter((t) => t.kind === 'read')) {
+      expect(tool.annotations.idempotentHint, tool.name).toBe(true);
+    }
   });
 });

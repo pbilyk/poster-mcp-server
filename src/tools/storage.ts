@@ -1,6 +1,11 @@
 import { z } from 'zod';
-import { dateYmdCompact, positiveInt } from '../schemas/common.js';
-import type { PosterClient } from '../posterClient.js';
+import { dateYmdCompact, dateYmdHis, positiveInt } from '../schemas/common.js';
+import {
+  deriveSettlement,
+  resolvePaidAmounts,
+  toMajorUnits,
+  unpaidOnlyKeeps,
+} from './supplySettlement.js';
 import { defineTool } from './types.js';
 
 const supplyIngredient = z.object({
@@ -17,14 +22,6 @@ const writeOffIngredient = z.object({
   sum: z.coerce.number().nonnegative().describe('Total cost for this line.'),
 });
 
-/** Poster's binding_type enum on finance.getTransactions -- 12 means the transaction pays off a supply. */
-const FINANCE_BINDING_TYPE_SUPPLY = 12;
-
-/** Amounts within a kopiyka of zero count as fully settled -- guards against float noise, not real debt. */
-const PAID_EPSILON = 0.01;
-
-type PaymentStatus = 'paid' | 'partially_paid' | 'unpaid' | 'unknown';
-
 interface RawSupply {
   supply_id?: unknown;
   storage_id?: unknown;
@@ -37,85 +34,6 @@ interface RawSupply {
   supplier_name?: unknown;
   delete?: unknown;
   account_id?: unknown;
-}
-
-interface RawFinanceTransaction {
-  binding_type?: unknown;
-  binding_id?: unknown;
-  amount?: unknown;
-}
-
-/** Poster's supply sums are documented in minor currency units (cents); converts to major units. */
-function toMajorUnits(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.round(n) / 100 : undefined;
-}
-
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function toYmd(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}${m}${d}`;
-}
-
-/** Poster's supply `date` is "YYYY-MM-DD HH:MM:SS"; the finance date filter wants "YYYYMMDD". */
-function dateToYmd(date: string): string {
-  return date.slice(0, 10).replace(/-/g, '');
-}
-
-interface PaidAmounts {
-  /** Total paid so far per supply_id, in major units, summed across every matching transaction
-   *  (a supply can be settled via more than one partial payment). */
-  bySupplyId: Map<number, number>;
-  /** True if the finance.getTransactions cross-check itself failed -- callers must treat debt/
-   *  payment_status as unknown rather than assuming unpaid when this is set. */
-  failed: boolean;
-}
-
-/**
- * Sums finance.getTransactions expenditures linked to each supply via Poster's documented
- * binding_type=12 ("supply") / binding_id=<supply_id> pairing, in one batched call bounded to
- * [earliest supply date, today] -- wide enough to also catch payments recorded after the
- * supplies query's own dateTo. A supply's own `account_id` is deliberately NOT treated as a
- * payment signal here: it identifies which of the account holder's own payer accounts the supply
- * is billed against (there can be more than one), not whether it has been paid -- an earlier
- * version of this tool conflated the two, which is why every supply is cross-checked here
- * regardless of whether it has an account_id.
- */
-async function resolvePaidAmounts(
-  supplies: { supply_id: number; date: string }[],
-  client: PosterClient,
-): Promise<PaidAmounts> {
-  const bySupplyId = new Map<number, number>();
-  if (supplies.length === 0) return { bySupplyId, failed: false };
-
-  const earliestDate = supplies.reduce(
-    (min, s) => (s.date < min ? s.date : min),
-    supplies[0]!.date,
-  );
-
-  try {
-    const transactions = await client.call({
-      method: 'finance.getTransactions',
-      httpMethod: 'GET',
-      query: { dateFrom: dateToYmd(earliestDate), dateTo: toYmd(new Date()), type: 0 },
-    });
-    const list = Array.isArray(transactions) ? (transactions as RawFinanceTransaction[]) : [];
-    for (const t of list) {
-      if (Number(t.binding_type) !== FINANCE_BINDING_TYPE_SUPPLY) continue;
-      const supplyId = Number(t.binding_id);
-      const paid = Math.abs(toMajorUnits(t.amount) ?? 0);
-      bySupplyId.set(supplyId, (bySupplyId.get(supplyId) ?? 0) + paid);
-    }
-    return { bySupplyId, failed: false };
-  } catch {
-    return { bySupplyId, failed: true };
-  }
 }
 
 export const storageTools = [
@@ -133,7 +51,6 @@ export const storageTools = [
       category_id: positiveInt.optional(),
       zero_leftovers: z.boolean().optional(),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: {
         storage_id: input.storage_id,
@@ -155,7 +72,6 @@ export const storageTools = [
       storage_id: positiveInt.optional(),
       inventory_id: positiveInt.optional(),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { storage_id: input.storage_id, inventory_id: input.inventory_id },
     }),
@@ -220,7 +136,6 @@ export const storageTools = [
         .optional()
         .describe('Only return supplies with an outstanding debt_sum > 0.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { dateFrom: input.dateFrom, dateTo: input.dateTo },
     }),
@@ -243,16 +158,11 @@ export const storageTools = [
 
       const mapped = filtered.map((s) => {
         const supplyId = Number(s.supply_id);
-        const supplySum = toMajorUnits(s.supply_sum) ?? 0;
-        const paidSoFar = paid.bySupplyId.get(supplyId) ?? 0;
-        const debtSum = paid.failed ? undefined : Math.max(0, round2(supplySum - paidSoFar));
-        const payment_status: PaymentStatus = paid.failed
-          ? 'unknown'
-          : debtSum! <= PAID_EPSILON
-            ? 'paid'
-            : paidSoFar > 0
-              ? 'partially_paid'
-              : 'unpaid';
+        const settlement = deriveSettlement(
+          toMajorUnits(s.supply_sum) ?? 0,
+          paid.bySupplyId.get(supplyId) ?? 0,
+          paid.failed,
+        );
 
         return {
           supply_id: supplyId,
@@ -265,14 +175,11 @@ export const storageTools = [
           sum: toMajorUnits(s.supply_sum),
           sum_netto: toMajorUnits(s.supply_sum_netto),
           comment: s.supply_comment,
-          debt_sum: debtSum,
-          payment_status,
+          ...settlement,
         };
       });
 
-      return input.unpaid_only && !paid.failed
-        ? mapped.filter((m) => (m.debt_sum ?? 0) > PAID_EPSILON)
-        : mapped;
+      return input.unpaid_only ? mapped.filter(unpaidOnlyKeeps) : mapped;
     },
   }),
 
@@ -286,7 +193,6 @@ export const storageTools = [
     posterMethod: 'storage.getSuppliers',
     httpMethod: 'GET',
     inputSchema: {},
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: () => ({}),
   }),
 
@@ -313,7 +219,6 @@ export const storageTools = [
       storage_id: positiveInt.optional().describe('Only return write-offs from this storage.'),
       ingredient_id: positiveInt.optional().describe('Only return write-offs of this ingredient.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: {
         dateFrom: input.date_from,
@@ -335,14 +240,8 @@ export const storageTools = [
     inputSchema: {
       supplier_id: positiveInt,
       storage_id: positiveInt,
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/),
+      date: dateYmdHis,
       ingredients: supplyIngredient.array().min(1).max(200),
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
     },
     buildRequest: (input) => ({
       body: {
@@ -366,14 +265,8 @@ export const storageTools = [
     httpMethod: 'POST',
     inputSchema: {
       storage_id: positiveInt,
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/),
+      date: dateYmdHis,
       ingredients: writeOffIngredient.array().min(1).max(200),
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: true,
     },
     buildRequest: (input) => ({
       body: {

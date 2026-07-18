@@ -16,7 +16,6 @@ export const financeTools = [
         .optional()
         .describe('Account type: 1 = non-cash, 2 = bank card, 3 = cash. Omit for all.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({ query: { type: input.type } }),
   }),
 
@@ -28,7 +27,6 @@ export const financeTools = [
     posterMethod: 'finance.getCategories',
     httpMethod: 'GET',
     inputSchema: {},
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: () => ({}),
   }),
 
@@ -50,7 +48,6 @@ export const financeTools = [
       dateFrom: dateYmdCompact.optional(),
       dateTo: dateYmdCompact.optional(),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: {
         account_id: input.account_id,
@@ -72,7 +69,6 @@ export const financeTools = [
     inputSchema: {
       transaction_id: positiveInt,
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({ query: { transaction_id: input.transaction_id } }),
   }),
 ];

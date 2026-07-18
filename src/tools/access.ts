@@ -9,7 +9,6 @@ export const accessTools = [
     posterMethod: 'access.getSpots',
     httpMethod: 'GET',
     inputSchema: {},
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: () => ({}),
   }),
 
@@ -21,7 +20,6 @@ export const accessTools = [
     posterMethod: 'access.getEmployees',
     httpMethod: 'GET',
     inputSchema: {},
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: () => ({}),
   }),
 ];

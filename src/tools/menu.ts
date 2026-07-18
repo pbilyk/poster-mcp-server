@@ -54,7 +54,6 @@ export const menuTools = [
         .optional()
         .describe('Filter by fiscal status: 0 = non-fiscal, 1 = fiscal. Omit for all categories.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({ query: { fiscal: input.fiscal } }),
   }),
 
@@ -73,7 +72,6 @@ export const menuTools = [
         .optional()
         .describe('Restrict results to plain products or manufactured dishes.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({
       query: { category_id: input.category_id, type: input.type },
     }),
@@ -93,7 +91,6 @@ export const menuTools = [
     inputSchema: {
       product_id: positiveInt.describe('Product or dish ID.'),
     },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     buildRequest: (input) => ({ query: { product_id: input.product_id } }),
   }),
 
@@ -163,12 +160,7 @@ export const menuTools = [
         .max(200)
         .describe('The complete tech-card ingredient list to set on this dish.'),
     },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
+    idempotent: true,
     buildRequest: (input) => ({
       body: {
         dish_id: input.product_id,
