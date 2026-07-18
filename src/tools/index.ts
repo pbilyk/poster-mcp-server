@@ -3,6 +3,8 @@ import { accessTools } from './access.js';
 import { clientsTools } from './clients.js';
 import { financeTools } from './finance.js';
 import { menuTools } from './menu.js';
+import { settingsTools } from './settings.js';
+import { spotsTools } from './spots.js';
 import { storageTools } from './storage.js';
 import { transactionsTools } from './transactions.js';
 
@@ -13,6 +15,8 @@ export const allToolDefinitions: readonly ErasedToolDefinition[] = [
   ...financeTools,
   ...storageTools,
   ...accessTools,
+  ...spotsTools,
+  ...settingsTools,
 ];
 
 export { registerTools } from './registry.js';
