@@ -39,6 +39,28 @@ const techCardIngredient = z.object({
     ),
 });
 
+/** Poster's fixed category color palette -- any other value is rejected by its API. */
+const categoryColor = z
+  .enum([
+    'white',
+    'red',
+    'orange',
+    'yellow',
+    'green',
+    'blue',
+    'navy blue',
+    'purple',
+    'black',
+    'mint blue',
+    'lime green',
+    'pink',
+  ])
+  .describe("Category tile color in Poster's POS UI.");
+
+const categoryHidden = z
+  .union([z.literal(0), z.literal(1)])
+  .describe('Whether the category is hidden on the POS: 0 = visible, 1 = hidden.');
+
 export const menuTools = [
   defineTool({
     name: 'poster_menu_get_categories',
@@ -92,6 +114,71 @@ export const menuTools = [
       product_id: positiveInt.describe('Product or dish ID.'),
     },
     buildRequest: (input) => ({ query: { product_id: input.product_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_create_category',
+    title: 'Create a menu category',
+    description:
+      'Creates a product category. Requires POSTER_ALLOW_WRITE=true. Returns the new category ID.',
+    kind: 'write',
+    posterMethod: 'menu.createCategory',
+    httpMethod: 'POST',
+    inputSchema: {
+      category_name: z.string().min(1).max(255).describe('Category name.'),
+      parent_category: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('Parent category ID; 0 (the default) puts the category at the top level.'),
+      category_color: categoryColor.optional(),
+      category_hidden: categoryHidden.optional(),
+      tax_id: positiveInt.optional().describe('Tax ID to associate with the category.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_category',
+    title: 'Update a menu category',
+    description:
+      'Updates a product category (name, parent, color, hidden status, tax). Only the fields ' +
+      'given are changed. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.updateCategory',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      category_id: positiveInt.describe('Category ID to update.'),
+      category_name: z.string().min(1).max(255).optional().describe('New category name.'),
+      parent_category: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('New parent category ID; 0 moves the category to the top level.'),
+      category_color: categoryColor.optional(),
+      category_hidden: categoryHidden.optional(),
+      tax_id: positiveInt.optional().describe('Tax ID to associate with the category.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_category',
+    title: 'Remove a menu category',
+    description:
+      'Permanently removes a product category. Requires POSTER_ALLOW_WRITE=true and ' +
+      'POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removeCategory',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      category_id: positiveInt.describe('Category ID to remove.'),
+    },
+    buildRequest: (input) => ({ body: input }),
   }),
 
   defineTool({

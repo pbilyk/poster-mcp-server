@@ -127,6 +127,93 @@ export const clientsTools = [
   }),
 
   defineTool({
+    name: 'poster_clients_create_group',
+    title: 'Create a customer group',
+    description:
+      'Creates a customer (loyalty) group. loyalty_type 1 accrues points on paid orders at ' +
+      'client_groups_discount percent; loyalty_type 2 applies client_groups_discount percent as a ' +
+      'discount. Requires POSTER_ALLOW_WRITE=true. Returns the new group ID.',
+    kind: 'write',
+    posterMethod: 'clients.createGroup',
+    httpMethod: 'POST',
+    inputSchema: {
+      client_groups_name: z.string().min(1).max(255).describe('Customer group name.'),
+      loyalty_type: z
+        .union([z.literal(1), z.literal(2)])
+        .describe('Group type: 1 = points-based, 2 = discount-based.'),
+      client_groups_discount: z.coerce
+        .number()
+        .nonnegative()
+        .describe('Percentage: points accrual rate (type 1) or discount (type 2).'),
+      birthday_bonus: z.coerce
+        .number()
+        .nonnegative()
+        .optional()
+        .describe(
+          'Points accrued on the customer birthday, in minor currency units. Points-based groups only.',
+        ),
+      use_ewallet: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('Whether the group uses e-Wallets: 0 = no, 1 = yes.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_update_group',
+    title: 'Update a customer group',
+    description:
+      'Updates a customer (loyalty) group. Only the fields given are changed. Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'clients.updateGroup',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      client_groups_id: positiveInt.describe('Customer group ID to update.'),
+      client_groups_name: z.string().min(1).max(255).optional().describe('New group name.'),
+      loyalty_type: z
+        .union([z.literal(1), z.literal(2)])
+        .optional()
+        .describe('Group type: 1 = points-based, 2 = discount-based.'),
+      client_groups_discount: z.coerce
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('Percentage: points accrual rate (type 1) or discount (type 2).'),
+      birthday_bonus: z.coerce
+        .number()
+        .nonnegative()
+        .optional()
+        .describe(
+          'Points accrued on the customer birthday, in minor currency units. Points-based groups only.',
+        ),
+      use_ewallet: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('Whether the group uses e-Wallets: 0 = no, 1 = yes.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_remove_group',
+    title: 'Remove a customer group',
+    description:
+      'Permanently removes a customer group -- Poster documents removed group data as ' +
+      'unrecoverable. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'clients.removeGroup',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      group_id: positiveInt.describe('Customer group ID to remove.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
     name: 'poster_clients_remove_client',
     title: 'Remove a customer',
     description:

@@ -22,6 +22,23 @@ const writeOffIngredient = z.object({
   sum: z.coerce.number().nonnegative().describe('Total cost for this line.'),
 });
 
+/** Poster's transfer line type enum -- differs from the tech-card 1/2 enum. */
+const movingIngredient = z.object({
+  id: positiveInt.describe('Ingredient, product, or product-modifier ID.'),
+  type: z
+    .union([z.literal(1), z.literal(4), z.literal(5)])
+    .describe('1 = product/dish/prepack, 4 = ingredient, 5 = product modifier.'),
+  num: z.coerce.number().positive().describe('Quantity transferred.'),
+  sum: z.coerce.number().nonnegative().describe('Cost per unit, in major currency units.'),
+  packing: positiveInt.optional().describe('Pack ID.'),
+});
+
+const manufactureProduct = z.object({
+  id: positiveInt.describe('Dish or semi-finished product ID.'),
+  type: z.union([z.literal(1), z.literal(2)]).describe('1 = semi-finished product, 2 = dish.'),
+  num: z.coerce.number().positive().describe('Count produced, in pieces or kilograms.'),
+});
+
 interface RawSupply {
   supply_id?: unknown;
   storage_id?: unknown;
@@ -310,6 +327,56 @@ export const storageTools = [
       ),
     },
     buildRequest: (input) => ({ query: { manufacture_id: input.manufacture_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_create_moving',
+    title: 'Record a stock transfer',
+    description:
+      'Transfers stock between two storages. Each line needs a type: 1 = product/dish/prepack, ' +
+      '4 = ingredient, 5 = product modifier -- note this enum differs from the tech-card type ' +
+      'enum. sum is the cost per unit in major currency units. Requires POSTER_ALLOW_WRITE=true. ' +
+      'Returns the new transfer ID.',
+    kind: 'write',
+    posterMethod: 'storage.createMoving',
+    httpMethod: 'POST',
+    inputSchema: {
+      date: dateYmdHis.describe('Transfer date, "YYYY-MM-DD HH:MM:SS".'),
+      from_storage_id: positiveInt.describe('Storage the stock leaves.'),
+      to_storage_id: positiveInt.describe('Storage the stock arrives at.'),
+      comment: z.string().max(2000).optional().describe('Comment for the transfer.'),
+      ingredients: movingIngredient.array().min(1).max(200).describe('Lines to transfer.'),
+    },
+    // Poster's body keys are from_storage/to_storage (no _id suffix), nested under `moving`.
+    buildRequest: (input) => ({
+      body: {
+        moving: {
+          date: input.date,
+          from_storage: input.from_storage_id,
+          to_storage: input.to_storage_id,
+          comment: input.comment,
+        },
+        ingredient: input.ingredients,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_create_manufacture',
+    title: 'Record a manufacture (production batch)',
+    description:
+      'Records production of dishes and/or semi-finished products into a storage (consuming their ' +
+      'tech-card ingredients). type: 1 = semi-finished product, 2 = dish. Requires ' +
+      'POSTER_ALLOW_WRITE=true. Returns the new manufacture ID.',
+    kind: 'write',
+    posterMethod: 'storage.createManufacture',
+    httpMethod: 'POST',
+    inputSchema: {
+      date: dateYmdHis.describe('Manufacture date, "YYYY-MM-DD HH:MM:SS".'),
+      storage_id: positiveInt.describe('Storage the produced items go into.'),
+      products: manufactureProduct.array().min(1).max(200).describe('Dishes/prepacks produced.'),
+    },
+    buildRequest: (input) => ({ body: input }),
   }),
 
   defineTool({
