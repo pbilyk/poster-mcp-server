@@ -110,6 +110,163 @@ export const transactionsTools = [
   }),
 
   defineTool({
+    name: 'poster_dash_get_categories_sales',
+    title: 'Get category sales totals',
+    description:
+      'Retrieves per-category sales totals (count, revenue, profit) aggregated over a date range ' +
+      '-- the one-level-up counterpart of poster_dash_get_products_sales. revenue/profit are in ' +
+      'minor currency units. Categories with zero sales in the range are absent from the response.',
+    kind: 'read',
+    posterMethod: 'dash.getCategoriesSales',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to one month ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+      spot_id: positiveInt.optional().describe('Limit the report to a single location.'),
+    },
+    // Poster wants camelCase dateFrom/dateTo here; snake_case is kept caller-facing for
+    // consistency with every other tool.
+    buildRequest: (input) => ({
+      query: { dateFrom: input.date_from, dateTo: input.date_to, spot_id: input.spot_id },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_dash_get_analytics',
+    title: 'Get sales analytics (flexible report)',
+    description:
+      "Poster's most flexible report: time-series or grouped sales analytics over a date range. " +
+      'Pick a metric with `select` (revenue, profit, average_receipt, transactions, visitors, ' +
+      'average_time), a grouping dimension with `type` (waiters, workshop, category, products, ' +
+      'spots, clients), and a time bucket with `interpolate` (day, week, month). Pass `id` to ' +
+      'drill into one entity of the chosen type. Amounts are in minor currency units. With no ' +
+      'parameters, returns overall account analytics for the last thirty days.',
+    kind: 'read',
+    posterMethod: 'dash.getAnalytics',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to thirty days ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+      select: z
+        .enum(['revenue', 'profit', 'average_receipt', 'transactions', 'visitors', 'average_time'])
+        .optional()
+        .describe('Metric to sample.'),
+      type: z
+        .enum(['waiters', 'workshop', 'category', 'products', 'spots', 'clients'])
+        .optional()
+        .describe('Dimension to group by.'),
+      interpolate: z
+        .enum(['day', 'week', 'month'])
+        .optional()
+        .describe('Time bucket for the data series.'),
+      id: positiveInt
+        .optional()
+        .describe('Drill into a single entity of the chosen `type` (e.g. one category ID).'),
+    },
+    buildRequest: (input) => ({
+      query: {
+        dateFrom: input.date_from,
+        dateTo: input.date_to,
+        select: input.select,
+        type: input.type,
+        interpolate: input.interpolate,
+        id: input.id,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_dash_get_transaction',
+    title: 'Get one order (with audit history)',
+    description:
+      'Retrieves a single order in full detail: status, per-method payment breakdown, profit, ' +
+      'table/waiter/customer, plus -- via the include flags -- its line items, its full audit ' +
+      'history (open/additem/print/close events with timestamps), and delivery details. Richer ' +
+      'than poster_transactions_get_transactions, which lists orders in bulk. Amounts are in ' +
+      'minor currency units.',
+    kind: 'read',
+    posterMethod: 'dash.getTransaction',
+    httpMethod: 'GET',
+    inputSchema: {
+      transaction_id: positiveInt.describe('Order ID.'),
+      include_history: z
+        .boolean()
+        .optional()
+        .describe('Include the order audit history (open/additem/print/close events).'),
+      include_products: z.boolean().optional().describe('Include the order line items.'),
+      include_delivery: z.boolean().optional().describe('Include delivery details.'),
+    },
+    buildRequest: (input) => ({
+      query: {
+        transaction_id: input.transaction_id,
+        include_history: input.include_history,
+        include_products: input.include_products,
+        include_delivery: input.include_delivery,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_get_order_write_offs',
+    title: 'List order-triggered stock write-offs',
+    description:
+      'Lists stock written off by closed orders, grouped per order (transaction_id + write_offs[]) ' +
+      '-- what selling each dish actually consumed. Complements poster_storage_get_write_offs, ' +
+      'which lists storage-level write-offs not tied to orders. Both dates are required, in ' +
+      "YYYY-MM-DD format (unlike the storage tool's YYYYMMDD -- Poster's API, not ours). " +
+      "cost/cost_netto are in major currency units per Poster's docs.",
+    kind: 'read',
+    posterMethod: 'transactions.getTransactionsWriteOffs',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmd.describe('Start date, YYYY-MM-DD, inclusive.'),
+      date_to: dateYmd.describe('End date, YYYY-MM-DD, inclusive.'),
+      per_page: perPage,
+      page,
+    },
+    buildRequest: (input) => ({
+      query: {
+        date_from: input.date_from,
+        date_to: input.date_to,
+        per_page: input.per_page,
+        page: input.page,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_transactions_get_dish_composition',
+    title: 'Get the as-sold composition of an ordered dish',
+    description:
+      'Retrieves the recipe of one dish as it was sold on one specific order -- the ingredient ' +
+      'list (ingredient_id, type 1=ingredient / 2=prepack, weight) captured at sale time, which ' +
+      'can differ from the current tech card if the recipe has changed since.',
+    kind: 'read',
+    posterMethod: 'transactions.getTransactionDishComposition',
+    httpMethod: 'GET',
+    inputSchema: {
+      transaction_id: positiveInt.describe('Order ID.'),
+      product_id: positiveInt.describe('Dish (product) ID on that order.'),
+      modificator_id: positiveInt.optional().describe('Dish modifier ID, if one was applied.'),
+    },
+    buildRequest: (input) => ({
+      query: {
+        transaction_id: input.transaction_id,
+        product_id: input.product_id,
+        modificator_id: input.modificator_id,
+      },
+    }),
+  }),
+
+  defineTool({
     name: 'poster_transactions_create_transaction',
     title: 'Open a new order (check)',
     description:

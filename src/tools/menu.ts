@@ -95,6 +95,66 @@ export const menuTools = [
   }),
 
   defineTool({
+    name: 'poster_menu_get_ingredients',
+    title: 'List ingredients',
+    description:
+      'Lists every ingredient on the account (id, name, category, unit, current stock, prep-loss ' +
+      'rates). This is the ingredient master list -- distinct from a dish tech card, which only ' +
+      "shows the ingredients already on that dish. Use it to resolve ingredient_id's for " +
+      'poster_menu_update_dish_ingredients. Entries with delete="1" or hidden="1" are ' +
+      "soft-deleted/hidden in Poster's own UI.",
+    kind: 'read',
+    posterMethod: 'menu.getIngredients',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_ingredient',
+    title: 'Get an ingredient',
+    description:
+      'Retrieves one ingredient by ID: name, category, unit (kg/p/l), current stock, low-stock ' +
+      'threshold, and prep-loss rates (clean/cook/fry/stew/bake).',
+    kind: 'read',
+    posterMethod: 'menu.getIngredient',
+    httpMethod: 'GET',
+    inputSchema: {
+      ingredient_id: positiveInt.describe('Ingredient ID.'),
+    },
+    buildRequest: (input) => ({ query: { ingredient_id: input.ingredient_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_prepacks',
+    title: 'List semi-finished products (prepacks)',
+    description:
+      'Lists semi-finished products (prepacks) with their full tech cards: cost, weight (out), and ' +
+      'per-ingredient brutto/netto/selfprice. Costs are in minor currency units.',
+    kind: 'read',
+    posterMethod: 'menu.getPrepacks',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_prepack',
+    title: 'Get a semi-finished product (prepack)',
+    description:
+      'Retrieves one semi-finished product (prepack) by its product_id, including its tech-card ' +
+      'ingredient list (brutto/netto/selfprice per ingredient) and overall cost. Costs are in ' +
+      'minor currency units.',
+    kind: 'read',
+    posterMethod: 'menu.getPrepack',
+    httpMethod: 'GET',
+    inputSchema: {
+      product_id: positiveInt.describe('Prepack product ID (see poster_menu_get_prepacks).'),
+    },
+    buildRequest: (input) => ({ query: { product_id: input.product_id } }),
+  }),
+
+  defineTool({
     name: 'poster_menu_update_dish_ingredients',
     title: "Edit a dish's tech card (ingredients)",
     description:

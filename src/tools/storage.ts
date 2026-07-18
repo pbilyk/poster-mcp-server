@@ -230,6 +230,89 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_get_storages',
+    title: 'List storages',
+    description:
+      'Lists storage locations (storage_id, name, address) -- the source for the storage_id every ' +
+      'other storage tool filters by. Entries with delete="1" are soft-deleted in Poster.',
+    kind: 'read',
+    posterMethod: 'storage.getStorages',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_moves',
+    title: 'List stock transfers (Переміщення)',
+    description:
+      'Lists transfers of stock between storages in a date range: from/to storage, user, date, and ' +
+      "total sum (in major currency units per Poster's docs). Use poster_storage_get_move for the " +
+      'per-ingredient contents of one transfer.',
+    kind: 'read',
+    posterMethod: 'storage.getMoves',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to one month ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+    },
+    // Poster wants camelCase dateFrom/dateTo here, like the write-offs list above.
+    buildRequest: (input) => ({
+      query: { dateFrom: input.date_from, dateTo: input.date_to },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_move',
+    title: 'Get a stock transfer (contents)',
+    description:
+      'Retrieves one stock transfer by ID, including its per-ingredient contents (ingredient_id, ' +
+      'count, cost).',
+    kind: 'read',
+    posterMethod: 'storage.getMove',
+    httpMethod: 'GET',
+    inputSchema: {
+      move_id: positiveInt.describe('Transfer ID (moving_id from poster_storage_get_moves).'),
+    },
+    buildRequest: (input) => ({ query: { move_id: input.move_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_manufactures',
+    title: 'List manufactures (production batches)',
+    description:
+      'Lists production batches of dishes and semi-finished products: storage, date, total sum ' +
+      "(major currency units per Poster's docs), and the dishes/prepacks produced with counts.",
+    kind: 'read',
+    posterMethod: 'storage.getManufactures',
+    httpMethod: 'GET',
+    inputSchema: {
+      num: positiveInt.optional().describe('Page size. Omit to return all manufactures.'),
+      offset: z.coerce.number().int().min(0).optional().describe('Number of manufactures to skip.'),
+    },
+    buildRequest: (input) => ({ query: { num: input.num, offset: input.offset } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_manufacture',
+    title: 'Get a manufacture (production batch)',
+    description: 'Retrieves one production batch by ID, including the products made and counts.',
+    kind: 'read',
+    posterMethod: 'storage.getManufacture',
+    httpMethod: 'GET',
+    inputSchema: {
+      manufacture_id: positiveInt.describe(
+        'Manufacture ID (from poster_storage_get_manufactures).',
+      ),
+    },
+    buildRequest: (input) => ({ query: { manufacture_id: input.manufacture_id } }),
+  }),
+
+  defineTool({
     name: 'poster_storage_create_supply',
     title: 'Record a stock supply',
     description:
