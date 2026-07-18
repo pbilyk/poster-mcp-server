@@ -1,0 +1,83 @@
+# OWASP security checks, complementing ci.yml's `npm audit`:
+#  - zap-baseline: OWASP ZAP passively scans the actual running HTTP server (the same code path
+#    a Render deployment serves) for header/cookie/response-level findings.
+#  - dependency-check: OWASP Dependency-Check scans dependencies against the NVD, which is
+#    broader than npm audit's advisory DB. It needs an NVD API key to run at a sane speed, so
+#    the job no-ops with a notice until the NVD_API_KEY repo secret is set
+#    (free key: https://nvd.nist.gov/developers/request-an-api-key).
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, so new NVD/ZAP findings surface even without commits.
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  zap-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start server in HTTP mode
+        # Dummy credentials: the fake token used throughout the test suite, and a throwaway
+        # gateway secret. ZAP scans unauthenticated, so /mcp correctly answers 401 -- the scan
+        # covers headers and the unauthenticated surface (healthz, OAuth metadata/authorize).
+        run: |
+          MCP_TRANSPORT=http \
+          POSTER_API_TOKEN=861052:02391570ff9af128e93c5a771055ba88 \
+          MCP_HTTP_AUTH_TOKEN=$(openssl rand -hex 32) \
+          MCP_PUBLIC_URL=http://localhost:8080 \
+          PORT=8080 node dist/index.js &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8080/healthz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "server never became healthy" && exit 1
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: http://localhost:8080
+          allow_issue_writing: false
+          artifact_name: zap-baseline-report
+
+  dependency-check:
+    runs-on: ubuntu-latest
+    env:
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+    steps:
+      - name: Notice when NVD_API_KEY is not configured
+        if: env.NVD_API_KEY == ''
+        run: echo "::notice::NVD_API_KEY secret not set -- skipping OWASP Dependency-Check. Get a free key at https://nvd.nist.gov/developers/request-an-api-key and add it as a repository secret to activate this job."
+      - uses: actions/checkout@v4
+        if: env.NVD_API_KEY != ''
+      - name: OWASP Dependency-Check
+        if: env.NVD_API_KEY != ''
+        uses: dependency-check/Dependency-Check_Action@main
+        with:
+          project: poster-mcp-server
+          path: '.'
+          format: 'HTML'
+          out: reports
+          args: >-
+            --nvdApiKey ${{ secrets.NVD_API_KEY }}
+            --failOnCVSS 7
+            --exclude "**/node_modules/**"
+            --exclude "**/coverage/**"
+      - name: Upload Dependency-Check report
+        if: env.NVD_API_KEY != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-report
+          path: reports
