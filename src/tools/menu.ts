@@ -182,6 +182,166 @@ export const menuTools = [
   }),
 
   defineTool({
+    name: 'poster_menu_create_product',
+    title: 'Create a menu product (no tech card)',
+    description:
+      'Creates a simple product -- a bought-and-resold item without a tech card (for dishes with ' +
+      'recipes, use poster_menu_create_dish). cost and price are in minor currency units. ' +
+      'workshop is mandatory on cafe-type accounts; product_code applies to store-type accounts ' +
+      'only. Products with modifiers or per-location prices are not supported by this tool (they ' +
+      "use Poster's indexed-key body encoding) -- create those in the Poster admin instead; " +
+      'modifications is always sent as 0. Requires POSTER_ALLOW_WRITE=true. Returns the new ' +
+      'product ID.',
+    kind: 'write',
+    posterMethod: 'menu.createProduct',
+    httpMethod: 'POST',
+    inputSchema: {
+      product_name: z.string().min(1).max(255).describe('Product name.'),
+      menu_category_id: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .describe('Category ID; 0 puts the product on the Home Screen.'),
+      workshop: positiveInt
+        .optional()
+        .describe('Station (workshop) ID. Mandatory for cafe-type accounts.'),
+      weight_flag: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('0 = sold by piece (default), 1 = sold by weight.'),
+      color: categoryColor.optional(),
+      barcode: z
+        .string()
+        .max(32)
+        .optional()
+        .describe('Barcode (13 digits recommended for piece-sold, 7 for weight-sold).'),
+      product_code: z.string().max(32).optional().describe('SKU. Store-type accounts only.'),
+      cost: z.coerce
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Food cost, in minor currency units.'),
+      price: z.coerce
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Selling price, in minor currency units.'),
+      visible: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('Visible on the register: 0 = no, 1 = yes.'),
+    },
+    buildRequest: (input) => ({ body: { ...input, modifications: 0 } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_product',
+    title: 'Remove a menu product',
+    description:
+      'Permanently removes a product from the menu. For dishes (tech-card items), use ' +
+      'poster_menu_remove_dish. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removeProduct',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      product_id: positiveInt.describe('Product ID to remove.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_create_dish',
+    title: 'Create a dish (with tech card)',
+    description:
+      'Creates a dish -- a menu item manufactured from a tech card of ingredients (for simple ' +
+      'resold items, use poster_menu_create_product). ingredients uses the same shape as ' +
+      'poster_menu_update_dish_ingredients (brutto/netto per ingredient). price/visible are ' +
+      'objects keyed by spot_id (e.g. {"1": 5500}); the price unit is documented inconsistently ' +
+      'by Poster (their example looks like major units, but its own product endpoints use minor ' +
+      'units) and is not yet live-verified -- create one test dish and check the admin UI before ' +
+      'bulk use. Modifier groups are not supported by this tool. Requires POSTER_ALLOW_WRITE=true. ' +
+      'Returns the new dish ID.',
+    kind: 'write',
+    posterMethod: 'menu.createDish',
+    httpMethod: 'POST',
+    inputSchema: {
+      product_name: z.string().min(1).max(255).describe('Dish name.'),
+      menu_category_id: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .describe('Category ID; 0 puts the dish on the Home Screen.'),
+      workshop: positiveInt
+        .optional()
+        .describe('Station (workshop) ID. Mandatory for cafe-type accounts.'),
+      weight_flag: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('0 = sold by piece (default), 1 = sold by weight.'),
+      product_color: categoryColor.optional(),
+      nodiscount: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('1 = discounts cannot apply to this dish.'),
+      different_spots_prices: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('1 = per-location prices (then give price/visible per spot_id).'),
+      price: z
+        .record(z.string().regex(/^\d+$/, 'Keys must be spot IDs'), z.coerce.number().nonnegative())
+        .optional()
+        .describe('Prices keyed by spot_id, e.g. {"1": 5500}.'),
+      visible: z
+        .record(
+          z.string().regex(/^\d+$/, 'Keys must be spot IDs'),
+          z.union([z.literal(0), z.literal(1)]),
+        )
+        .optional()
+        .describe('Visibility per spot_id: 0 = hidden, 1 = visible.'),
+      ingredients: techCardIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe('Tech-card ingredient list.'),
+    },
+    buildRequest: (input) => {
+      const { ingredients, ...rest } = input;
+      return {
+        body: {
+          ...rest,
+          ingredient: ingredients?.map((i) => ({
+            id: i.ingredient_id,
+            type: i.type,
+            brutto: i.brutto,
+            netto: i.netto,
+            lock: i.lock,
+          })),
+        },
+      };
+    },
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_dish',
+    title: 'Remove a dish',
+    description:
+      'Permanently removes a dish (tech-card item) from the menu. Requires ' +
+      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removeDish',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      dish_id: positiveInt.describe('Dish ID to remove.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
     name: 'poster_menu_get_ingredients',
     title: 'List ingredients',
     description:
