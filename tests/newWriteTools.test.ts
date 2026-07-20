@@ -217,3 +217,77 @@ describe('storage write tools', () => {
     });
   });
 });
+
+describe('menu product/dish create+remove tools', () => {
+  it('creates a simple product with prices in minor units, pinned to modifications: 0', () => {
+    const tool = find(menuTools, 'poster_menu_create_product');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('menu.createProduct');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ product_name: 'Donut' })).toThrow();
+
+    const parsed = schema.parse({
+      product_name: 'Donut',
+      menu_category_id: 3,
+      workshop: 1,
+      color: 'red',
+      cost: 2000,
+      price: 3000,
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      product_name: 'Donut',
+      menu_category_id: 3,
+      workshop: 1,
+      color: 'red',
+      cost: 2000,
+      price: 3000,
+      modifications: 0,
+    });
+  });
+
+  it('allows menu_category_id 0 (Home Screen) but rejects negatives', () => {
+    const tool = find(menuTools, 'poster_menu_create_product');
+    const schema = z.object(tool.inputSchema);
+    expect(schema.parse({ product_name: 'X', menu_category_id: 0 }).menu_category_id).toBe(0);
+    expect(() => schema.parse({ product_name: 'X', menu_category_id: -1 })).toThrow();
+  });
+
+  it('removes a product as a delete-kind tool', () => {
+    const tool = find(menuTools, 'poster_menu_remove_product');
+    expect(tool.kind).toBe('delete');
+    expect(tool.posterMethod).toBe('menu.removeProduct');
+    const parsed = z.object(tool.inputSchema).parse({ product_id: 48 });
+    expect(tool.buildRequest(parsed).body).toEqual({ product_id: 48 });
+  });
+
+  it('creates a dish mapping tech-card ingredients to Poster ingredient shape', () => {
+    const tool = find(menuTools, 'poster_menu_create_dish');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('menu.createDish');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ menu_category_id: 151 })).toThrow();
+
+    const parsed = schema.parse({
+      product_name: 'Soup',
+      menu_category_id: 151,
+      workshop: 4,
+      price: { '1': 5500 },
+      ingredients: [{ ingredient_id: 813, type: 1, brutto: 10, netto: 10 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      product_name: 'Soup',
+      menu_category_id: 151,
+      workshop: 4,
+      price: { '1': 5500 },
+      ingredient: [{ id: 813, type: 1, brutto: 10, netto: 10, lock: 0 }],
+    });
+  });
+
+  it('removes a dish by dish_id as a delete-kind tool', () => {
+    const tool = find(menuTools, 'poster_menu_remove_dish');
+    expect(tool.kind).toBe('delete');
+    expect(tool.posterMethod).toBe('menu.removeDish');
+    const parsed = z.object(tool.inputSchema).parse({ dish_id: 925 });
+    expect(tool.buildRequest(parsed).body).toEqual({ dish_id: 925 });
+  });
+});
