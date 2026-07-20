@@ -2,6 +2,38 @@ import { z } from 'zod';
 import { dateYmd, positiveInt } from '../schemas/common.js';
 import { defineTool } from './types.js';
 
+/** One customer in a clients.createClients bulk payload. */
+const bulkClient = z.object({
+  client_name: z.string().min(1).max(255).describe('Customer full name.'),
+  client_groups_id_client: positiveInt.describe('Customer group ID.'),
+  client_sex: z
+    .union([z.literal(0), z.literal(1), z.literal(2)])
+    .optional()
+    .describe('0 = not specified, 1 = male, 2 = female.'),
+  card_number: z.string().max(64).optional().describe('Customer card number.'),
+  discount_per: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Personal discount/points percentage.'),
+  phone: z.string().min(1).max(32).optional().describe('Unique phone number.'),
+  email: z.string().email().max(255).optional(),
+  birthday: dateYmd.optional(),
+  city: z.string().max(255).optional(),
+  country: z.string().max(255).optional(),
+  address: z.string().max(500).optional(),
+  comment: z.string().max(2000).optional(),
+  bonus: z.coerce.number().int().min(0).optional().describe('Starting points balance.'),
+  total_payed_sum: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Total purchase sum so far, in minor currency units.'),
+  skip_phone_validation: z.boolean().optional().describe('Bypass phone validation.'),
+});
+
 export const clientsTools = [
   defineTool({
     name: 'poster_clients_get_clients',
@@ -211,6 +243,140 @@ export const clientsTools = [
       group_id: positiveInt.describe('Customer group ID to remove.'),
     },
     buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_create_clients',
+    title: 'Bulk-create customers',
+    description:
+      'Creates multiple customers in one call (the array itself is the request body). Unlike the ' +
+      'single-customer tool, Poster requires a customer group ID on every entry here. Requires ' +
+      'POSTER_ALLOW_WRITE=true. Returns the array of new customer IDs.',
+    kind: 'write',
+    posterMethod: 'clients.createClients',
+    httpMethod: 'POST',
+    inputSchema: {
+      clients: bulkClient.array().min(1).max(100).describe('Customers to create.'),
+    },
+    buildRequest: (input) => ({ body: input.clients }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_remove_clients',
+    title: 'Bulk-remove customers',
+    description:
+      'Permanently removes multiple customers by ID in one call. Requires ' +
+      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'clients.removeClients',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      ids: positiveInt.array().min(1).max(100).describe('Customer IDs to remove.'),
+    },
+    buildRequest: (input) => ({ body: { ids: input.ids } }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_add_ewallet_payment',
+    title: "Top up a customer's e-Wallet",
+    description:
+      "Adds funds to a customer's e-Wallet, linked to an order. The amount unit (minor vs major " +
+      "currency units) is not stated in Poster's docs and is not yet live-verified -- test with a " +
+      'small amount first. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'clients.addEWalletPayment',
+    httpMethod: 'POST',
+    inputSchema: {
+      client_id: positiveInt.describe('Customer ID.'),
+      transaction_id: positiveInt.describe('Associated order ID.'),
+      amount: z.coerce.number().positive().describe('Sum to add to the e-Wallet.'),
+      type: z
+        .union([z.literal(1), z.literal(2)])
+        .describe('Top-up method: 1 = cash, 2 = ID card / e-Wallet transaction.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_withdraw_ewallet',
+    title: "Withdraw from a customer's e-Wallet",
+    description:
+      "Withdraws funds from a customer's e-Wallet (Poster method name: addEWalletTransaction, " +
+      'despite being a withdrawal). Amount unit not live-verified -- test small first. Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'clients.addEWalletTransaction',
+    httpMethod: 'POST',
+    inputSchema: {
+      client_id: positiveInt.describe('Customer ID.'),
+      amount: z.coerce.number().positive().describe('Sum to withdraw from the e-Wallet.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_change_payed_sum',
+    title: "Adjust a customer's total purchase sum",
+    description:
+      "Accrues (positive count) or writes off (negative count) from a customer's lifetime total " +
+      'purchase sum -- the figure loyalty group thresholds are based on. Returns the new total. ' +
+      'Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'clients.changeClientPayedSum',
+    httpMethod: 'POST',
+    inputSchema: {
+      client_id: positiveInt.describe('Customer ID.'),
+      count: z.coerce.number().describe('Amount to accrue (positive) or write off (negative).'),
+      block_webhook: z
+        .boolean()
+        .optional()
+        .describe('Suppress the customer-updated webhook for this change.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_get_promotions',
+    title: 'List promotions',
+    description:
+      'Lists loyalty promotions with their full rule set (conditions, active weekdays/periods, ' +
+      'eligible client groups, bonus products, discount values).',
+    kind: 'read',
+    posterMethod: 'clients.getPromotions',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_clients_get_promotion',
+    title: 'Get a promotion',
+    description: 'Retrieves one loyalty promotion by ID, with its full rule set.',
+    kind: 'read',
+    posterMethod: 'clients.getPromotion',
+    httpMethod: 'GET',
+    inputSchema: {
+      promotion_id: positiveInt.describe('Promotion ID.'),
+    },
+    buildRequest: (input) => ({ query: { promotion_id: input.promotion_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_clients_get_accumulations',
+    title: "List customers' promotion accumulations",
+    description:
+      'Lists per-customer accumulation progress toward promotions (e.g. "buy N, get one free" ' +
+      'counters): promotion, customer, product, status (1 = active, 2 = closed, 3 = deleted). ' +
+      'Paginated; Poster defaults to 10 records.',
+    kind: 'read',
+    posterMethod: 'clients.getClientsAccumulations',
+    httpMethod: 'GET',
+    inputSchema: {
+      num: positiveInt.optional().describe('Records per page. Poster defaults to 10.'),
+      offset: z.coerce.number().int().min(0).optional().describe('Records to skip.'),
+    },
+    buildRequest: (input) => ({ query: { num: input.num, offset: input.offset } }),
   }),
 
   defineTool({

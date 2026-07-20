@@ -291,3 +291,98 @@ describe('menu product/dish create+remove tools', () => {
     expect(tool.buildRequest(parsed).body).toEqual({ dish_id: 925 });
   });
 });
+
+describe('remaining clients write tools', () => {
+  it('bulk-creates customers, sending the array as the body', () => {
+    const tool = find(clientsTools, 'poster_clients_create_clients');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('clients.createClients');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ clients: [] })).toThrow();
+
+    const parsed = schema.parse({
+      clients: [{ client_name: 'Amy Fowler', client_groups_id_client: 7 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual([
+      { client_name: 'Amy Fowler', client_groups_id_client: 7 },
+    ]);
+  });
+
+  it('bulk-removes customers by ids as a delete-kind tool', () => {
+    const tool = find(clientsTools, 'poster_clients_remove_clients');
+    expect(tool.kind).toBe('delete');
+    expect(tool.posterMethod).toBe('clients.removeClients');
+    const parsed = z.object(tool.inputSchema).parse({ ids: [1, 2] });
+    expect(tool.buildRequest(parsed).body).toEqual({ ids: [1, 2] });
+  });
+
+  it('tops up an e-wallet with a required top-up method', () => {
+    const tool = find(clientsTools, 'poster_clients_add_ewallet_payment');
+    expect(tool.posterMethod).toBe('clients.addEWalletPayment');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ client_id: 1, amount: 200 })).toThrow();
+
+    const parsed = schema.parse({ client_id: 1, transaction_id: 9, amount: 200, type: 1 });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      client_id: 1,
+      transaction_id: 9,
+      amount: 200,
+      type: 1,
+    });
+  });
+
+  it('withdraws from an e-wallet (Poster method addEWalletTransaction)', () => {
+    const tool = find(clientsTools, 'poster_clients_withdraw_ewallet');
+    expect(tool.posterMethod).toBe('clients.addEWalletTransaction');
+    const parsed = z.object(tool.inputSchema).parse({ client_id: 1, amount: 200 });
+    expect(tool.buildRequest(parsed).body).toEqual({ client_id: 1, amount: 200 });
+  });
+
+  it('adjusts total purchase sum, allowing negative counts for write-off', () => {
+    const tool = find(clientsTools, 'poster_clients_change_payed_sum');
+    expect(tool.posterMethod).toBe('clients.changeClientPayedSum');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({ client_id: 50, count: -20 });
+    expect(parsed.count).toBe(-20);
+    expect(tool.buildRequest(parsed).body).toEqual({ client_id: 50, count: -20 });
+  });
+});
+
+describe('remaining menu and storage write tools', () => {
+  it('creates an ingredient with a required kg/p/l unit', () => {
+    const tool = find(menuTools, 'poster_menu_create_ingredient');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('menu.createIngredient');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ ingredient_name: 'Strawberry', category_id: 4 })).toThrow();
+    expect(() =>
+      schema.parse({ ingredient_name: 'Strawberry', category_id: 4, type: 'oz' }),
+    ).toThrow();
+
+    const parsed = schema.parse({ ingredient_name: 'Strawberry', category_id: 4, type: 'p' });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      ingredient_name: 'Strawberry',
+      category_id: 4,
+      type: 'p',
+    });
+  });
+
+  it("updates a write-off using Poster's nested write_off/ingredient body", () => {
+    const tool = find(storageTools, 'poster_storage_update_write_off');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('storage.updateWriteOff');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ write_off_id: 56 })).toThrow();
+
+    const parsed = schema.parse({
+      write_off_id: 56,
+      storage_id: 1,
+      date: '2025-01-15 10:00:00',
+      ingredients: [{ id: 138, type: 1, weight: 3, sum: 6 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      write_off: { id: 56, storage_id: 1, date: '2025-01-15 10:00:00' },
+      ingredient: [{ id: 138, type: 1, weight: 3, sum: 6 }],
+    });
+  });
+});

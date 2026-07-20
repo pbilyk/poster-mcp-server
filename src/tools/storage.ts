@@ -406,6 +406,42 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_update_write_off',
+    title: 'Update a stock write-off',
+    description:
+      'Rewrites an existing write-off record: its date (which must fall inside the same ' +
+      'inventory-check period the waste was made in -- Poster rejects dates outside it), storage, ' +
+      'and full ingredient list (this replaces the lines, like a tech-card edit). Line type enum: ' +
+      '1 = product, 2 = dish, 3 = prepack, 4 = ingredient, 5 = product modifier -- broader than ' +
+      "create_moving's 1/4/5. sum is cost per unit in major currency units per Poster's docs. " +
+      'Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.updateWriteOff',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      write_off_id: positiveInt.describe(
+        'Write-off ID to update (see poster_storage_get_write_offs).',
+      ),
+      storage_id: positiveInt.describe('Storage the waste belongs to.'),
+      date: dateYmdHis.describe('Waste date, "YYYY-MM-DD HH:MM:SS", inside its inventory period.'),
+      ingredients: writeOffIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete replacement line list.'),
+      reason_id: positiveInt.optional().describe('Waste reason ID.'),
+    },
+    buildRequest: (input) => ({
+      body: {
+        write_off: { id: input.write_off_id, storage_id: input.storage_id, date: input.date },
+        ingredient: input.ingredients,
+        reason_id: input.reason_id,
+      },
+    }),
+  }),
+
+  defineTool({
     name: 'poster_storage_create_write_off',
     title: 'Record a stock write-off',
     description:

@@ -1,11 +1,16 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
+import { clientsTools } from '../src/tools/clients.js';
 import { menuTools } from '../src/tools/menu.js';
 import { transactionsTools } from '../src/tools/transactions.js';
 import { settingsTools } from '../src/tools/settings.js';
 import { storageTools } from '../src/tools/storage.js';
 import { spotsTools } from '../src/tools/spots.js';
 import type { ErasedToolDefinition } from '../src/tools/types.js';
+
+function findClients(name: string): ErasedToolDefinition {
+  return find(clientsTools, name);
+}
 
 function find(defs: readonly ErasedToolDefinition[], name: string): ErasedToolDefinition {
   const def = defs.find((d) => d.name === name);
@@ -224,5 +229,31 @@ describe('new storage read tools', () => {
     expect(tool.buildRequest(schema.parse({ manufacture_id: 4 })).query).toEqual({
       manufacture_id: 4,
     });
+  });
+});
+
+describe('clients promotions and accumulations read tools', () => {
+  it('lists promotions with no parameters', () => {
+    const tool = findClients('poster_clients_get_promotions');
+    expect(tool.kind).toBe('read');
+    expect(tool.posterMethod).toBe('clients.getPromotions');
+    expect(tool.buildRequest(z.object(tool.inputSchema).parse({}))).toEqual({});
+  });
+
+  it('fetches one promotion by required promotion_id', () => {
+    const tool = findClients('poster_clients_get_promotion');
+    expect(tool.posterMethod).toBe('clients.getPromotion');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(tool.buildRequest(schema.parse({ promotion_id: 8 })).query).toEqual({
+      promotion_id: 8,
+    });
+  });
+
+  it('lists promotion accumulations with num/offset paging', () => {
+    const tool = findClients('poster_clients_get_accumulations');
+    expect(tool.posterMethod).toBe('clients.getClientsAccumulations');
+    const parsed = z.object(tool.inputSchema).parse({ num: 50, offset: 10 });
+    expect(tool.buildRequest(parsed).query).toEqual({ num: 50, offset: 10 });
   });
 });
