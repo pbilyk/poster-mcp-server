@@ -342,6 +342,44 @@ export const menuTools = [
   }),
 
   defineTool({
+    name: 'poster_menu_create_ingredient',
+    title: 'Create an ingredient',
+    description:
+      'Creates an ingredient in the master list, for use on tech cards. type is the unit: kg, p ' +
+      '(pieces), or l (liters). Loss rates (percent lost per prep step) apply only to ' +
+      'non-piece-sold ingredients; weight_ingredient only to piece-sold ones. Requires ' +
+      'POSTER_ALLOW_WRITE=true. Returns the new ingredient ID.',
+    kind: 'write',
+    posterMethod: 'menu.createIngredient',
+    httpMethod: 'POST',
+    inputSchema: {
+      ingredient_name: z.string().min(1).max(255).describe('Ingredient name.'),
+      category_id: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .describe('Ingredient category ID; 0 = uncategorized.'),
+      type: z.enum(['kg', 'p', 'l']).describe('Unit: kg = kilograms, p = pieces, l = liters.'),
+      ingredient_barcode: z.string().max(64).optional().describe('Barcode.'),
+      weight_ingredient: z.coerce
+        .number()
+        .positive()
+        .optional()
+        .describe('Weight per piece, for piece-sold ingredients.'),
+      loss_clear: z.coerce.number().min(0).max(100).optional().describe('Loss % at cleaning.'),
+      loss_cook: z.coerce.number().min(0).max(100).optional().describe('Loss % at boiling.'),
+      loss_fry: z.coerce.number().min(0).max(100).optional().describe('Loss % at frying.'),
+      loss_stew: z.coerce.number().min(0).max(100).optional().describe('Loss % at stewing.'),
+      loss_bake: z.coerce.number().min(0).max(100).optional().describe('Loss % at baking.'),
+      partial_write_off: z
+        .union([z.literal(0), z.literal(1)])
+        .optional()
+        .describe('Allow piece-sold ingredient to be wasted fractionally: 0 = no, 1 = yes.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
     name: 'poster_menu_get_ingredients',
     title: 'List ingredients',
     description:
