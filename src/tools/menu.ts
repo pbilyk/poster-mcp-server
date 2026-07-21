@@ -512,18 +512,19 @@ export const menuTools = [
       'intended -- Poster update endpoints treat the submitted fields as the new full state, not a ' +
       'patch. Likewise the ingredients array replaces the stored tech card with exactly what is ' +
       'given here: include every ingredient that should remain, not only the ones being changed. ' +
-      "Unlike its create sibling (whose body shape matches Poster's own docs example), this " +
-      'update endpoint is not yet live-verified -- if Poster rejects the call demanding extra ' +
-      'fields (as menu.updateDish does despite its docs), verify against a low-stakes prepack and ' +
-      'extend this tool rather than guessing. The response is an ID only -- call ' +
-      'poster_menu_get_prepack afterward to confirm the recalculated cost.',
+      "The body shape matches Poster's own docs example (which sends only prepack_id, " +
+      'product_name, and the ingredient array -- no updateDish-style extra identity fields). The ' +
+      'response is an ID only -- call poster_menu_get_prepack afterward to confirm the ' +
+      'recalculated cost.',
     kind: 'write',
     posterMethod: 'menu.updatePrepack',
     httpMethod: 'POST',
     idempotent: true,
     inputSchema: {
       product_id: positiveInt.describe(
-        'Prepack product ID to update (see poster_menu_get_prepacks).',
+        'Prepack product ID to update (see poster_menu_get_prepacks). Sent to Poster as ' +
+          'prepack_id -- the read side calls it product_id, the write side prepack_id, same ' +
+          'naming split as the dish endpoints.',
       ),
       product_name: z
         .string()
@@ -541,7 +542,7 @@ export const menuTools = [
     },
     buildRequest: (input) => ({
       body: {
-        product_id: input.product_id,
+        prepack_id: input.product_id,
         product_name: input.product_name,
         ingredient: input.ingredients.map((i) => ({
           id: i.ingredient_id,
@@ -565,16 +566,20 @@ export const menuTools = [
     description:
       'Permanently removes a semi-finished product (prepack). Check dish tech cards first ' +
       '(poster_menu_get_product) -- removing a prepack that dishes still reference as a type-2 ' +
-      'ingredient breaks those tech cards. Requires POSTER_ALLOW_WRITE=true and ' +
-      'POSTER_ALLOW_DELETE=true.',
+      'ingredient breaks those tech cards. The ID is sent as prepack_id, matching ' +
+      "menu.updatePrepack's documented example; unlike create/update, this endpoint has no docs " +
+      'example to compare against, so test it on a throwaway prepack first. Requires ' +
+      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
     kind: 'delete',
     posterMethod: 'menu.removePrepack',
     httpMethod: 'POST',
     idempotent: true,
     inputSchema: {
-      product_id: positiveInt.describe('Prepack product ID to remove.'),
+      product_id: positiveInt.describe(
+        'Prepack product ID to remove (see poster_menu_get_prepacks). Sent to Poster as prepack_id.',
+      ),
     },
-    buildRequest: (input) => ({ body: input }),
+    buildRequest: (input) => ({ body: { prepack_id: input.product_id } }),
   }),
 
   defineTool({

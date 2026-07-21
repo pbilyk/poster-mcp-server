@@ -369,37 +369,37 @@ describe('prepack write tools', () => {
     ).toThrow();
 
     const parsed = schema.parse({
-      product_id: 269,
-      product_name: 'Sauce',
-      ingredients: [{ ingredient_id: 75, type: 1, brutto: 10, netto: 9, clear: 1 }],
+      product_id: 919,
+      product_name: 'Pancakes',
+      ingredients: [{ ingredient_id: 88, type: 1, brutto: 3, netto: 6, stew: 1 }],
     });
     expect(tool.buildRequest(parsed).body).toEqual({
-      product_id: 269,
-      product_name: 'Sauce',
+      prepack_id: 919,
+      product_name: 'Pancakes',
       ingredient: [
         {
-          id: 75,
+          id: 88,
           type: 1,
-          brutto: 10,
-          netto: 9,
+          brutto: 3,
+          netto: 6,
           lock: 0,
-          clear: 1,
+          clear: 0,
           cook: 0,
           fry: 0,
-          stew: 0,
+          stew: 1,
           bake: 0,
         },
       ],
     });
   });
 
-  it('removes a prepack by product_id as a delete-kind tool', () => {
+  it('removes a prepack as a delete-kind tool, sending the ID as prepack_id', () => {
     const tool = find(menuTools, 'poster_menu_remove_prepack');
     expect(tool.kind).toBe('delete');
     expect(tool.annotations.destructiveHint).toBe(true);
     expect(tool.posterMethod).toBe('menu.removePrepack');
     const parsed = z.object(tool.inputSchema).parse({ product_id: 269 });
-    expect(tool.buildRequest(parsed).body).toEqual({ product_id: 269 });
+    expect(tool.buildRequest(parsed).body).toEqual({ prepack_id: 269 });
   });
 });
 
