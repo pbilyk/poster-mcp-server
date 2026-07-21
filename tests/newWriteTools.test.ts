@@ -292,6 +292,117 @@ describe('menu product/dish create+remove tools', () => {
   });
 });
 
+describe('prepack write tools', () => {
+  it("creates a prepack matching Poster's docs example body (prep-step flags included)", () => {
+    const tool = find(menuTools, 'poster_menu_create_prepack');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('menu.createPrepack');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ product_name: 'Pickled mushrooms' })).toThrow();
+
+    const parsed = schema.parse({
+      product_name: 'Pickled mushrooms',
+      ingredients: [{ ingredient_id: 88, type: 1, brutto: 3, netto: 6, stew: 1 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      product_name: 'Pickled mushrooms',
+      ingredient: [
+        {
+          id: 88,
+          type: 1,
+          brutto: 3,
+          netto: 6,
+          lock: 0,
+          clear: 0,
+          cook: 0,
+          fry: 0,
+          stew: 1,
+          bake: 0,
+        },
+      ],
+    });
+  });
+
+  it('allows a prepack tech card to contain another prepack (type 2)', () => {
+    const tool = find(menuTools, 'poster_menu_create_prepack');
+    const schema = z.object(tool.inputSchema);
+    const parsed = schema.parse({
+      product_name: 'Broth base',
+      ingredients: [{ ingredient_id: 269, type: 2, brutto: 500, netto: 500 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      product_name: 'Broth base',
+      ingredient: [
+        {
+          id: 269,
+          type: 2,
+          brutto: 500,
+          netto: 500,
+          lock: 0,
+          clear: 0,
+          cook: 0,
+          fry: 0,
+          stew: 0,
+          bake: 0,
+        },
+      ],
+    });
+    expect(() =>
+      schema.parse({
+        product_name: 'Broth base',
+        ingredients: [{ ingredient_id: 269, type: 3, brutto: 500, netto: 500 }],
+      }),
+    ).toThrow();
+  });
+
+  it('updates a prepack requiring product_id, product_name, and the full ingredient list', () => {
+    const tool = find(menuTools, 'poster_menu_update_prepack');
+    expect(tool.kind).toBe('write');
+    expect(tool.annotations.idempotentHint).toBe(true);
+    expect(tool.posterMethod).toBe('menu.updatePrepack');
+    const schema = z.object(tool.inputSchema);
+    expect(() =>
+      schema.parse({
+        product_id: 269,
+        ingredients: [{ ingredient_id: 75, type: 1, brutto: 1, netto: 1 }],
+      }),
+    ).toThrow();
+
+    const parsed = schema.parse({
+      product_id: 919,
+      product_name: 'Pancakes',
+      ingredients: [{ ingredient_id: 88, type: 1, brutto: 3, netto: 6, stew: 1 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      prepack_id: 919,
+      product_name: 'Pancakes',
+      ingredient: [
+        {
+          id: 88,
+          type: 1,
+          brutto: 3,
+          netto: 6,
+          lock: 0,
+          clear: 0,
+          cook: 0,
+          fry: 0,
+          stew: 1,
+          bake: 0,
+        },
+      ],
+    });
+  });
+
+  it('removes a prepack as a delete-kind tool, sending the ID as prepack_id', () => {
+    const tool = find(menuTools, 'poster_menu_remove_prepack');
+    expect(tool.kind).toBe('delete');
+    expect(tool.annotations.destructiveHint).toBe(true);
+    expect(tool.posterMethod).toBe('menu.removePrepack');
+    const parsed = z.object(tool.inputSchema).parse({ product_id: 269 });
+    expect(tool.buildRequest(parsed).body).toEqual({ prepack_id: 269 });
+  });
+});
+
 describe('remaining clients write tools', () => {
   it('bulk-creates customers, sending the array as the body', () => {
     const tool = find(clientsTools, 'poster_clients_create_clients');

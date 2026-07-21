@@ -39,6 +39,28 @@ const techCardIngredient = z.object({
     ),
 });
 
+const prepStepFlag = (step: string) =>
+  z
+    .union([z.literal(0), z.literal(1)])
+    .optional()
+    .default(0)
+    .describe(
+      `Whether this ingredient undergoes the "${step}" prep step: 0 = no (default), 1 = yes.`,
+    );
+
+/**
+ * Prepack tech cards accept the full set of prep-step flags (per Poster's own createPrepack
+ * example), unlike the dish endpoints, where only `clear` is exposed -- hence this extension
+ * rather than widening `techCardIngredient` for everyone.
+ */
+const prepackTechCardIngredient = techCardIngredient.extend({
+  clear: prepStepFlag('clean (e.g. peeling)'),
+  cook: prepStepFlag('boil'),
+  fry: prepStepFlag('fry'),
+  stew: prepStepFlag('stew'),
+  bake: prepStepFlag('bake'),
+});
+
 /** Poster's fixed category color palette -- any other value is rejected by its API. */
 const categoryColor = z
   .enum([
@@ -437,6 +459,125 @@ export const menuTools = [
       product_id: positiveInt.describe('Prepack product ID (see poster_menu_get_prepacks).'),
     },
     buildRequest: (input) => ({ query: { product_id: input.product_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_create_prepack',
+    title: 'Create a semi-finished product (prepack)',
+    description:
+      'Creates a semi-finished product (prepack) -- a tech-card intermediate that dishes and other ' +
+      'prepacks reference as ingredient type 2. ingredients uses the same brutto/netto shape as ' +
+      'the dish tools, plus the full per-ingredient prep-step flags (clear/cook/fry/stew/bake), ' +
+      "which this endpoint does expose (unlike the dish endpoints); a prepack's tech card may " +
+      'itself contain other prepacks (type 2). Requires POSTER_ALLOW_WRITE=true. Returns the new ' +
+      'prepack product ID -- call poster_menu_get_prepack afterward to confirm the computed cost.',
+    kind: 'write',
+    posterMethod: 'menu.createPrepack',
+    httpMethod: 'POST',
+    inputSchema: {
+      product_name: z.string().min(1).max(255).describe('Prepack name.'),
+      ingredients: prepackTechCardIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('Tech-card ingredient list.'),
+    },
+    buildRequest: (input) => ({
+      body: {
+        product_name: input.product_name,
+        ingredient: input.ingredients.map((i) => ({
+          id: i.ingredient_id,
+          type: i.type,
+          brutto: i.brutto,
+          netto: i.netto,
+          lock: i.lock,
+          clear: i.clear,
+          cook: i.cook,
+          fry: i.fry,
+          stew: i.stew,
+          bake: i.bake,
+        })),
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_prepack',
+    title: 'Update a semi-finished product (prepack) and its tech card',
+    description:
+      'Updates a semi-finished product (prepack): its name and its tech-card ingredient list ' +
+      '(brutto/netto plus prep-step flags per ingredient, same shape as ' +
+      'poster_menu_create_prepack). Requires POSTER_ALLOW_WRITE=true. Call ' +
+      'poster_menu_get_prepack first and pass its product_name back unchanged unless a rename is ' +
+      'intended -- Poster update endpoints treat the submitted fields as the new full state, not a ' +
+      'patch. Likewise the ingredients array replaces the stored tech card with exactly what is ' +
+      'given here: include every ingredient that should remain, not only the ones being changed. ' +
+      "The body shape matches Poster's own docs example (which sends only prepack_id, " +
+      'product_name, and the ingredient array -- no updateDish-style extra identity fields). The ' +
+      'response is an ID only -- call poster_menu_get_prepack afterward to confirm the ' +
+      'recalculated cost.',
+    kind: 'write',
+    posterMethod: 'menu.updatePrepack',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      product_id: positiveInt.describe(
+        'Prepack product ID to update (see poster_menu_get_prepacks). Sent to Poster as ' +
+          'prepack_id -- the read side calls it product_id, the write side prepack_id, same ' +
+          'naming split as the dish endpoints.',
+      ),
+      product_name: z
+        .string()
+        .min(1)
+        .max(255)
+        .describe(
+          "The prepack's product_name from poster_menu_get_prepack. Pass it through unchanged " +
+            'unless the intent is to rename.',
+        ),
+      ingredients: prepackTechCardIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete tech-card ingredient list to set on this prepack.'),
+    },
+    buildRequest: (input) => ({
+      body: {
+        prepack_id: input.product_id,
+        product_name: input.product_name,
+        ingredient: input.ingredients.map((i) => ({
+          id: i.ingredient_id,
+          type: i.type,
+          brutto: i.brutto,
+          netto: i.netto,
+          lock: i.lock,
+          clear: i.clear,
+          cook: i.cook,
+          fry: i.fry,
+          stew: i.stew,
+          bake: i.bake,
+        })),
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_prepack',
+    title: 'Remove a semi-finished product (prepack)',
+    description:
+      'Permanently removes a semi-finished product (prepack). Check dish tech cards first ' +
+      '(poster_menu_get_product) -- removing a prepack that dishes still reference as a type-2 ' +
+      'ingredient breaks those tech cards. Requires POSTER_ALLOW_WRITE=true and ' +
+      'POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removePrepack',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      product_id: positiveInt.describe(
+        'Prepack product ID to remove (see poster_menu_get_prepacks). Sent to Poster as prepack_id.',
+      ),
+    },
+    buildRequest: (input) => ({ body: { prepack_id: input.product_id } }),
   }),
 
   defineTool({
