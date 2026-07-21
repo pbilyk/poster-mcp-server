@@ -566,10 +566,8 @@ export const menuTools = [
     description:
       'Permanently removes a semi-finished product (prepack). Check dish tech cards first ' +
       '(poster_menu_get_product) -- removing a prepack that dishes still reference as a type-2 ' +
-      'ingredient breaks those tech cards. The ID is sent as prepack_id, matching ' +
-      "menu.updatePrepack's documented example; unlike create/update, this endpoint has no docs " +
-      'example to compare against, so test it on a throwaway prepack first. Requires ' +
-      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+      'ingredient breaks those tech cards. Requires POSTER_ALLOW_WRITE=true and ' +
+      'POSTER_ALLOW_DELETE=true.',
     kind: 'delete',
     posterMethod: 'menu.removePrepack',
     httpMethod: 'POST',
