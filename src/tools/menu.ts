@@ -39,6 +39,28 @@ const techCardIngredient = z.object({
     ),
 });
 
+const prepStepFlag = (step: string) =>
+  z
+    .union([z.literal(0), z.literal(1)])
+    .optional()
+    .default(0)
+    .describe(
+      `Whether this ingredient undergoes the "${step}" prep step: 0 = no (default), 1 = yes.`,
+    );
+
+/**
+ * Prepack tech cards accept the full set of prep-step flags (per Poster's own createPrepack
+ * example), unlike the dish endpoints, where only `clear` is exposed -- hence this extension
+ * rather than widening `techCardIngredient` for everyone.
+ */
+const prepackTechCardIngredient = techCardIngredient.extend({
+  clear: prepStepFlag('clean (e.g. peeling)'),
+  cook: prepStepFlag('boil'),
+  fry: prepStepFlag('fry'),
+  stew: prepStepFlag('stew'),
+  bake: prepStepFlag('bake'),
+});
+
 /** Poster's fixed category color palette -- any other value is rejected by its API. */
 const categoryColor = z
   .enum([
@@ -444,18 +466,17 @@ export const menuTools = [
     title: 'Create a semi-finished product (prepack)',
     description:
       'Creates a semi-finished product (prepack) -- a tech-card intermediate that dishes and other ' +
-      'prepacks reference as ingredient type 2. ingredients uses the same shape as the dish tools ' +
-      "(brutto/netto per ingredient); a prepack's tech card may itself contain other prepacks " +
-      '(type 2). Requires POSTER_ALLOW_WRITE=true. Returns the new prepack product ID -- call ' +
-      'poster_menu_get_prepack afterward to confirm the computed cost. This endpoint pair is not ' +
-      'yet live-verified (unlike menu.updateDish, which needed live testing to pin down): create ' +
-      'one test prepack and check it in the Poster admin before bulk use.',
+      'prepacks reference as ingredient type 2. ingredients uses the same brutto/netto shape as ' +
+      'the dish tools, plus the full per-ingredient prep-step flags (clear/cook/fry/stew/bake), ' +
+      "which this endpoint does expose (unlike the dish endpoints); a prepack's tech card may " +
+      'itself contain other prepacks (type 2). Requires POSTER_ALLOW_WRITE=true. Returns the new ' +
+      'prepack product ID -- call poster_menu_get_prepack afterward to confirm the computed cost.',
     kind: 'write',
     posterMethod: 'menu.createPrepack',
     httpMethod: 'POST',
     inputSchema: {
       product_name: z.string().min(1).max(255).describe('Prepack name.'),
-      ingredients: techCardIngredient
+      ingredients: prepackTechCardIngredient
         .array()
         .min(1)
         .max(200)
@@ -470,6 +491,11 @@ export const menuTools = [
           brutto: i.brutto,
           netto: i.netto,
           lock: i.lock,
+          clear: i.clear,
+          cook: i.cook,
+          fry: i.fry,
+          stew: i.stew,
+          bake: i.bake,
         })),
       },
     }),
@@ -480,15 +506,17 @@ export const menuTools = [
     title: 'Update a semi-finished product (prepack) and its tech card',
     description:
       'Updates a semi-finished product (prepack): its name and its tech-card ingredient list ' +
-      '(brutto/netto per ingredient). Requires POSTER_ALLOW_WRITE=true. Call ' +
+      '(brutto/netto plus prep-step flags per ingredient, same shape as ' +
+      'poster_menu_create_prepack). Requires POSTER_ALLOW_WRITE=true. Call ' +
       'poster_menu_get_prepack first and pass its product_name back unchanged unless a rename is ' +
       'intended -- Poster update endpoints treat the submitted fields as the new full state, not a ' +
       'patch. Likewise the ingredients array replaces the stored tech card with exactly what is ' +
       'given here: include every ingredient that should remain, not only the ones being changed. ' +
-      'As with the sibling create tool, this endpoint is not yet live-verified -- if Poster ' +
-      'rejects the call demanding extra fields (as menu.updateDish does despite its docs), verify ' +
-      'against a low-stakes prepack and extend this tool rather than guessing. The response is an ' +
-      'ID only -- call poster_menu_get_prepack afterward to confirm the recalculated cost.',
+      "Unlike its create sibling (whose body shape matches Poster's own docs example), this " +
+      'update endpoint is not yet live-verified -- if Poster rejects the call demanding extra ' +
+      'fields (as menu.updateDish does despite its docs), verify against a low-stakes prepack and ' +
+      'extend this tool rather than guessing. The response is an ID only -- call ' +
+      'poster_menu_get_prepack afterward to confirm the recalculated cost.',
     kind: 'write',
     posterMethod: 'menu.updatePrepack',
     httpMethod: 'POST',
@@ -505,7 +533,7 @@ export const menuTools = [
           "The prepack's product_name from poster_menu_get_prepack. Pass it through unchanged " +
             'unless the intent is to rename.',
         ),
-      ingredients: techCardIngredient
+      ingredients: prepackTechCardIngredient
         .array()
         .min(1)
         .max(200)
@@ -522,6 +550,10 @@ export const menuTools = [
           netto: i.netto,
           lock: i.lock,
           clear: i.clear,
+          cook: i.cook,
+          fry: i.fry,
+          stew: i.stew,
+          bake: i.bake,
         })),
       },
     }),

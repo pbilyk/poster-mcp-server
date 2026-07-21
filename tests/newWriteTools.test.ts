@@ -293,20 +293,33 @@ describe('menu product/dish create+remove tools', () => {
 });
 
 describe('prepack write tools', () => {
-  it('creates a prepack mapping tech-card ingredients to Poster ingredient shape', () => {
+  it("creates a prepack matching Poster's docs example body (prep-step flags included)", () => {
     const tool = find(menuTools, 'poster_menu_create_prepack');
     expect(tool.kind).toBe('write');
     expect(tool.posterMethod).toBe('menu.createPrepack');
     const schema = z.object(tool.inputSchema);
-    expect(() => schema.parse({ product_name: 'Sauce' })).toThrow();
+    expect(() => schema.parse({ product_name: 'Pickled mushrooms' })).toThrow();
 
     const parsed = schema.parse({
-      product_name: 'Sauce',
-      ingredients: [{ ingredient_id: 75, type: 1, brutto: 10, netto: 9 }],
+      product_name: 'Pickled mushrooms',
+      ingredients: [{ ingredient_id: 88, type: 1, brutto: 3, netto: 6, stew: 1 }],
     });
     expect(tool.buildRequest(parsed).body).toEqual({
-      product_name: 'Sauce',
-      ingredient: [{ id: 75, type: 1, brutto: 10, netto: 9, lock: 0 }],
+      product_name: 'Pickled mushrooms',
+      ingredient: [
+        {
+          id: 88,
+          type: 1,
+          brutto: 3,
+          netto: 6,
+          lock: 0,
+          clear: 0,
+          cook: 0,
+          fry: 0,
+          stew: 1,
+          bake: 0,
+        },
+      ],
     });
   });
 
@@ -319,7 +332,20 @@ describe('prepack write tools', () => {
     });
     expect(tool.buildRequest(parsed).body).toEqual({
       product_name: 'Broth base',
-      ingredient: [{ id: 269, type: 2, brutto: 500, netto: 500, lock: 0 }],
+      ingredient: [
+        {
+          id: 269,
+          type: 2,
+          brutto: 500,
+          netto: 500,
+          lock: 0,
+          clear: 0,
+          cook: 0,
+          fry: 0,
+          stew: 0,
+          bake: 0,
+        },
+      ],
     });
     expect(() =>
       schema.parse({
@@ -350,7 +376,20 @@ describe('prepack write tools', () => {
     expect(tool.buildRequest(parsed).body).toEqual({
       product_id: 269,
       product_name: 'Sauce',
-      ingredient: [{ id: 75, type: 1, brutto: 10, netto: 9, lock: 0, clear: 1 }],
+      ingredient: [
+        {
+          id: 75,
+          type: 1,
+          brutto: 10,
+          netto: 9,
+          lock: 0,
+          clear: 1,
+          cook: 0,
+          fry: 0,
+          stew: 0,
+          bake: 0,
+        },
+      ],
     });
   });
 
