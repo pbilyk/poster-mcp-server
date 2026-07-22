@@ -257,3 +257,14 @@ describe('clients promotions and accumulations read tools', () => {
     expect(tool.buildRequest(parsed).query).toEqual({ num: 50, offset: 10 });
   });
 });
+
+describe('storage inventory history tool', () => {
+  it('lists inventory checks for a required storage_id', () => {
+    const tool = find(storageTools, 'poster_storage_get_inventories');
+    expect(tool.kind).toBe('read');
+    expect(tool.posterMethod).toBe('storage.getStorageInventories');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(tool.buildRequest(schema.parse({ storage_id: 1 })).query).toEqual({ storage_id: 1 });
+  });
+});

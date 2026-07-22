@@ -95,6 +95,26 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_get_inventories',
+    title: 'List inventory checks (history)',
+    description:
+      'Lists the inventory-check history for one storage: inventory_id, period ' +
+      '(date_start/date_end), date_inventory, total sum, and inventory_status. Use ' +
+      'poster_storage_get_inventory_ingredients with an inventory_id from here for the ' +
+      'per-ingredient detail (estimated vs actual, differences). sum/sum_netto appear to be in ' +
+      "minor currency units per Poster's response examples, not live-verified. Note: Poster's " +
+      'public API cannot CREATE or submit an inventory check (enter counted amounts) -- that is ' +
+      'admin-UI only; this and the ingredients tool are read-only views over checks made there.',
+    kind: 'read',
+    posterMethod: 'storage.getStorageInventories',
+    httpMethod: 'GET',
+    inputSchema: {
+      storage_id: positiveInt.describe('Storage to list inventory checks for.'),
+    },
+    buildRequest: (input) => ({ query: { storage_id: input.storage_id } }),
+  }),
+
+  defineTool({
     name: 'poster_storage_get_supplies',
     title: 'List stock supplies (Постачання)',
     description:
