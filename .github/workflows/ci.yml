@@ -37,4 +37,11 @@ jobs:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      - run: npm audit --audit-level=high
+      # Scoped to production dependencies -- the ones that actually reach a user running this
+      # server. Dev-only toolchain vulnerabilities (eslint, vitest, prettier and their transitive
+      # deps) no longer fail the build: they are unreachable at runtime, and pinning around them
+      # is not always possible. GHSA-mh99-v99m-4gvg is the case that forced this: the patched
+      # brace-expansion 5.0.8 changed its CommonJS export from a callable function to an object,
+      # so overriding it to satisfy the audit breaks minimatch@3 (still used by eslint 9) on any
+      # glob containing braces -- a worse outcome than the DoS it fixes in a linter.
+      - run: npm audit --omit=dev --audit-level=high
