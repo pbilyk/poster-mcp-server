@@ -270,14 +270,43 @@ describe('storage inventory history tool', () => {
 });
 
 describe('single-supply detail tool', () => {
-  it('fetches one supply by required supply_id, passing the raw response through', () => {
+  it('fetches one supply by required supply_id', () => {
     const tool = find(storageTools, 'poster_storage_get_supply');
     expect(tool.kind).toBe('read');
     expect(tool.posterMethod).toBe('storage.getSupply');
     const schema = z.object(tool.inputSchema);
     expect(() => schema.parse({})).toThrow();
     expect(tool.buildRequest(schema.parse({ supply_id: 46 })).query).toEqual({ supply_id: 46 });
-    // Unlike getSupplies, this endpoint's sums are already in major units -- nothing is converted.
-    expect(tool.transformResponse).toBeUndefined();
+  });
+
+  // This endpoint's sums are already in major units, unlike getSupplies -- the transform annotates
+  // line types and must leave every amount exactly as Poster sent it.
+  it('annotates line types without touching any amount', async () => {
+    const tool = find(storageTools, 'poster_storage_get_supply');
+    const raw = {
+      supply_id: '46',
+      supply_sum: '6698828.90',
+      ingredients: [
+        {
+          ingredient_id: '66',
+          type: 10,
+          supply_ingredient_num: '3.0000000',
+          supply_ingredient_sum: '150.00',
+        },
+      ],
+    };
+
+    const out = (await tool.transformResponse!(raw, {}, {} as never)) as {
+      supply_sum: string;
+      ingredients: Record<string, unknown>[];
+    };
+
+    expect(out.supply_sum).toBe('6698828.90');
+    expect(out.ingredients[0]).toMatchObject({
+      type: 10,
+      supply_ingredient_sum: '150.00',
+      entity_kind: 'ingredient',
+      supply_line_type: 4,
+    });
   });
 });

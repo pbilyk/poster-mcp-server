@@ -1,6 +1,17 @@
 import { z } from 'zod';
 import { dateYmdCompact, dateYmdHis, positiveInt } from '../schemas/common.js';
 import {
+  LEFTOVERS_FILTER_TYPE,
+  MANUFACTURE_PRODUCT_TYPE,
+  MOVING_LINE_TYPE,
+  READ_ENTITY_TYPE,
+  SUPPLY_LINE_TYPE,
+  WRITE_OFF_LINE_TYPE,
+  describeEntityEnum,
+  entityTypeSchema,
+  translateEntityType,
+} from '../schemas/posterEnums.js';
+import {
   deriveSettlement,
   resolvePaidAmounts,
   toMajorUnits,
@@ -18,9 +29,10 @@ import { defineTool } from './types.js';
 const supplyIngredient = z
   .object({
     id: positiveInt.describe('Ingredient, product, or product-modifier ID.'),
-    type: z
-      .union([z.literal(1), z.literal(4), z.literal(5)])
-      .describe('1 = product/dish, 4 = ingredient, 5 = product modifier.'),
+    type: entityTypeSchema(
+      SUPPLY_LINE_TYPE,
+      'Note a supply cannot carry a prepack, and that this is NOT the enum poster_storage_get_supply returns.',
+    ),
     num: z.coerce.number().positive().describe('Quantity supplied, in the line unit or pack.'),
     sum: z.coerce
       .number()
@@ -52,14 +64,10 @@ const supplyIngredient = z
  */
 const writeOffIngredient = z.object({
   id: positiveInt.describe('Ingredient, product, dish, prepack, or product-modifier ID.'),
-  type: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(5)
-    .describe(
-      '1 = product, 2 = dish (tech card), 3 = prepack, 4 = ingredient, 5 = product modifier.',
-    ),
+  type: entityTypeSchema(
+    WRITE_OFF_LINE_TYPE,
+    'The only write enum that numbers all five kinds separately -- 1 here means product only, unlike on a supply or transfer line.',
+  ),
   weight: z.coerce.number().positive().describe('Quantity written off.'),
   packing: positiveInt.optional().describe('Pack ID (see poster_storage_get_packs).'),
   reason: z.string().max(2000).optional().describe('Comment for this line.'),
@@ -92,12 +100,9 @@ function toSupplyLine(line: SupplyLineInput): Record<string, number | undefined>
   return { ...rest, sum };
 }
 
-/** Poster's transfer line type enum -- differs from the tech-card 1/2 enum. */
 const movingIngredient = z.object({
   id: positiveInt.describe('Ingredient, product, or product-modifier ID.'),
-  type: z
-    .union([z.literal(1), z.literal(4), z.literal(5)])
-    .describe('1 = product/dish/prepack, 4 = ingredient, 5 = product modifier.'),
+  type: entityTypeSchema(MOVING_LINE_TYPE, 'Unlike a supply line, 1 here also covers a prepack.'),
   num: z.coerce.number().positive().describe('Quantity transferred.'),
   sum: z.coerce.number().nonnegative().describe('Cost per unit, in major currency units.'),
   packing: positiveInt.optional().describe('Pack ID (see poster_storage_get_packs).'),
@@ -106,9 +111,45 @@ const movingIngredient = z.object({
 
 const manufactureProduct = z.object({
   id: positiveInt.describe('Dish or semi-finished product ID.'),
-  type: z.union([z.literal(1), z.literal(2)]).describe('1 = semi-finished product, 2 = dish.'),
+  type: entityTypeSchema(
+    MANUFACTURE_PRODUCT_TYPE,
+    'Beware: the tech-card enum on poster_menu_create_dish numbers these differently (there 2 = prepack).',
+  ),
   num: z.coerce.number().positive().describe('Count produced, in pieces or kilograms.'),
 });
+
+/**
+ * Annotates each line of a storage.getSupply response with the write-side type it corresponds to,
+ * so a read-modify-write round trip through poster_storage_update_supply does not have to re-derive
+ * a mapping Poster gives no hint about (its read `type` numbers an ingredient 10; the write enum
+ * wants 4). Poster's own `type` is preserved untouched; the two added keys are clearly derived.
+ * A kind a supply line cannot express -- a prepack -- yields null plus a note, never a fallback
+ * number, because a plausible wrong type would post silently and corrupt the supply.
+ */
+function annotateSupplyLines(result: unknown): unknown {
+  if (typeof result !== 'object' || result === null) return result;
+  const supply = result as { ingredients?: unknown };
+  if (!Array.isArray(supply.ingredients)) return result;
+
+  const ingredients = (supply.ingredients as unknown[]).map((line) => {
+    if (typeof line !== 'object' || line === null) return line;
+    const raw = line as { type?: unknown };
+    const translation = translateEntityType(READ_ENTITY_TYPE, SUPPLY_LINE_TYPE, Number(raw.type));
+
+    return translation.ok
+      ? { ...raw, entity_kind: translation.kind, supply_line_type: translation.value }
+      : {
+          ...raw,
+          // A prepack decodes fine and only fails to fit a supply line, so the kind is still known
+          // and worth reporting even though no write type can be offered.
+          entity_kind: translation.kind ?? null,
+          supply_line_type: null,
+          supply_line_type_note: translation.message,
+        };
+  });
+
+  return { ...supply, ingredients };
+}
 
 interface RawSupply {
   supply_id?: unknown;
@@ -139,16 +180,7 @@ export const storageTools = [
     httpMethod: 'GET',
     inputSchema: {
       storage_id: positiveInt.optional().describe('Only return stock in this storage.'),
-      type: z.coerce
-        .number()
-        .int()
-        .min(1)
-        .max(5)
-        .optional()
-        .describe(
-          'Entity type to return: 1 = product, 2 = manufactured dish, 3 = produced ' +
-            'semi-finished product, 4 = ingredient, 5 = product modifier. Omit for all.',
-        ),
+      type: entityTypeSchema(LEFTOVERS_FILTER_TYPE, 'Omit for all kinds.').optional(),
       category_id: positiveInt.optional().describe('Only return stock in this category.'),
       zero_leftovers: z.boolean().optional().describe('Include items with zero stock.'),
     },
@@ -313,17 +345,20 @@ export const storageTools = [
       'pack_id, and tax_id -- the detail poster_storage_get_supplies (a list of headers only) ' +
       'does not carry, and the way to read the current lines before rewriting them with ' +
       'poster_storage_update_supply. Lines with ing_delete="1" are soft-deleted in Poster. ' +
-      'in_inventory="1" means the supply already falls inside a completed inventory check. Two ' +
-      "of Poster's own inconsistencies pass through unchanged here. First, the per-line `type` in " +
-      'this response is a DIFFERENT enum from the 1/4/5 one create/update_supply take: 1 = ' +
-      'product, 2 = manufactured dish, 3 = manufactured prepack, 8 = product modification, ' +
-      '10 = ingredient (the same enum storage.getWaste returns). Do not feed a type read from ' +
-      'here straight back into a write call -- an ingredient reads as 10 and writes as 4, and a ' +
-      'dish reads as 2 while write type 2 is not even valid for a supply. Second, supply_sum ' +
-      'appears already in major currency units in this endpoint (unlike storage.getSupplies, ' +
-      'which documents minor units and is divided by 100 there), so nothing is converted here. ' +
-      "Both are doc-derived, not live-verified: check the first real result's totals against " +
-      "Poster's admin UI.",
+      'in_inventory="1" means the supply already falls inside a completed inventory check. The ' +
+      'per-line `type` Poster returns is a DIFFERENT enum from the one create/update_supply take: ' +
+      `read types are ${describeEntityEnum(READ_ENTITY_TYPE)}, while a supply line is written as ` +
+      `${describeEntityEnum(SUPPLY_LINE_TYPE)}. Posting a read type straight back would be wrong ` +
+      '-- an ingredient reads as 10 but writes as 4 -- so each line here is annotated with two ' +
+      'derived fields (not Poster fields): entity_kind, the plain-language kind, and ' +
+      'supply_line_type, the value poster_storage_update_supply wants for that same line. ' +
+      'supply_line_type is null with supply_line_type_note explaining why when the kind cannot be ' +
+      'expressed as a supply line at all (a prepack) or the read type is unrecognized; treat null ' +
+      'as "do not guess" rather than as zero. Poster\'s own type is left untouched alongside them. ' +
+      'Separately, supply_sum appears already in major currency units in this endpoint (unlike ' +
+      'storage.getSupplies, which documents minor units and is divided by 100 there), so nothing ' +
+      "is converted. All of this is doc-derived, not live-verified: check the first real result's " +
+      "totals and types against Poster's admin UI.",
     kind: 'read',
     posterMethod: 'storage.getSupply',
     httpMethod: 'GET',
@@ -331,6 +366,7 @@ export const storageTools = [
       supply_id: positiveInt.describe('Supply ID (from poster_storage_get_supplies).'),
     },
     buildRequest: (input) => ({ query: { supply_id: input.supply_id } }),
+    transformResponse: (result) => annotateSupplyLines(result),
   }),
 
   defineTool({

@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import { positiveInt } from '../schemas/common.js';
+import { TECH_CARD_ELEMENT_TYPE, entityTypeSchema } from '../schemas/posterEnums.js';
 import { defineTool } from './types.js';
 
 /**
- * Poster's own tech-card element type, distinct from the broader `type` enum used elsewhere
- * (e.g. storage movements): here 1 = raw ingredient, 2 = semi-finished product ("prepack").
+ * Poster's own tech-card element type, distinct from every other `type` enum in the API -- most
+ * dangerously from the manufacture enum, which uses the same 1/2 range with 1 = prepack. Declared
+ * in src/schemas/posterEnums.ts so the validation and the description text share one source.
  */
-const techCardIngredientType = z
-  .union([z.literal(1), z.literal(2)])
-  .describe('Tech-card element type: 1 = raw ingredient, 2 = semi-finished product (prepack).');
+const techCardIngredientType = entityTypeSchema(
+  TECH_CARD_ELEMENT_TYPE,
+  'Not the manufacture enum: poster_storage_create_manufacture numbers a prepack 1, not 2.',
+);
 
 const techCardIngredient = z.object({
   ingredient_id: positiveInt.describe(
