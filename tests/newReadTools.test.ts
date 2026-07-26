@@ -268,3 +268,16 @@ describe('storage inventory history tool', () => {
     expect(tool.buildRequest(schema.parse({ storage_id: 1 })).query).toEqual({ storage_id: 1 });
   });
 });
+
+describe('single-supply detail tool', () => {
+  it('fetches one supply by required supply_id, passing the raw response through', () => {
+    const tool = find(storageTools, 'poster_storage_get_supply');
+    expect(tool.kind).toBe('read');
+    expect(tool.posterMethod).toBe('storage.getSupply');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(tool.buildRequest(schema.parse({ supply_id: 46 })).query).toEqual({ supply_id: 46 });
+    // Unlike getSupplies, this endpoint's sums are already in major units -- nothing is converted.
+    expect(tool.transformResponse).toBeUndefined();
+  });
+});

@@ -489,11 +489,179 @@ describe('remaining menu and storage write tools', () => {
       write_off_id: 56,
       storage_id: 1,
       date: '2025-01-15 10:00:00',
-      ingredients: [{ id: 138, type: 1, weight: 3, sum: 6 }],
+      ingredients: [{ id: 138, type: 1, weight: 3 }],
     });
     expect(tool.buildRequest(parsed).body).toEqual({
       write_off: { id: 56, storage_id: 1, date: '2025-01-15 10:00:00' },
-      ingredient: [{ id: 138, type: 1, weight: 3, sum: 6 }],
+      ingredient: [{ id: 138, type: 1, weight: 3 }],
+      reason_id: undefined,
     });
+  });
+
+  // Poster prices write-off lines itself from stock cost -- there is no per-line sum parameter,
+  // so one passed by a caller must not reach the body dressed up as if Poster honored it.
+  it('drops a per-line sum from write-off lines instead of forwarding it', () => {
+    const tool = find(storageTools, 'poster_storage_update_write_off');
+    const parsed = z.object(tool.inputSchema).parse({
+      write_off_id: 56,
+      storage_id: 1,
+      date: '2025-01-15 10:00:00',
+      ingredients: [{ id: 138, type: 1, weight: 3, sum: 6 }],
+    });
+    const body = tool.buildRequest(parsed).body as { ingredient: Record<string, unknown>[] };
+    expect(body.ingredient[0]).not.toHaveProperty('sum');
+  });
+
+  it('carries optional packing/reason on write-off lines and a record-level reason_id', () => {
+    const tool = find(storageTools, 'poster_storage_create_write_off');
+    expect(tool.kind).toBe('delete');
+    const parsed = z.object(tool.inputSchema).parse({
+      storage_id: 1,
+      date: '2025-01-15 10:00:00',
+      reason_id: 4,
+      ingredients: [{ id: 138, type: 3, weight: 3, packing: 2, reason: 'spoiled' }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      write_off: { storage_id: 1, date: '2025-01-15 10:00:00' },
+      ingredient: [{ id: 138, type: 3, weight: 3, packing: 2, reason: 'spoiled' }],
+      reason_id: 4,
+    });
+  });
+});
+
+describe('supply line pricing (sum is per unit, not per line)', () => {
+  const supplyToolNames = ['poster_storage_create_supply', 'poster_storage_update_supply'] as const;
+
+  function parseSupply(name: string, ingredients: unknown[]): Record<string, unknown>[] {
+    const tool = find(storageTools, name);
+    const parsed = z.object(tool.inputSchema).parse({
+      supply_id: 51,
+      supplier_id: 1,
+      storage_id: 1,
+      date: '2025-01-15 10:00:00',
+      ingredients,
+    });
+    const body = tool.buildRequest(parsed).body as { ingredient: Record<string, unknown>[] };
+    return body.ingredient;
+  }
+
+  for (const name of supplyToolNames) {
+    it(`${name} passes an explicit per-unit sum through untouched`, () => {
+      expect(parseSupply(name, [{ id: 138, type: 4, num: 3, sum: 6 }])).toEqual([
+        { id: 138, type: 4, num: 3, sum: 6, packing: undefined, tax_id: undefined },
+      ]);
+    });
+
+    it(`${name} divides total_cost by num into a per-unit sum`, () => {
+      expect(parseSupply(name, [{ id: 138, type: 4, num: 4, total_cost: 18 }])[0]).toMatchObject({
+        sum: 4.5,
+      });
+      // A total that doesn't divide evenly is rounded to 4 places, not to whole cents.
+      expect(parseSupply(name, [{ id: 138, type: 4, num: 3, total_cost: 100 }])[0]).toMatchObject({
+        sum: 33.3333,
+      });
+    });
+
+    it(`${name} never forwards total_cost as its own key`, () => {
+      expect(
+        parseSupply(name, [{ id: 138, type: 4, num: 4, total_cost: 18 }])[0],
+      ).not.toHaveProperty('total_cost');
+    });
+
+    it(`${name} requires exactly one of sum or total_cost per line`, () => {
+      expect(() => parseSupply(name, [{ id: 138, type: 4, num: 3 }])).toThrow();
+      expect(() =>
+        parseSupply(name, [{ id: 138, type: 4, num: 3, sum: 6, total_cost: 18 }]),
+      ).toThrow();
+    });
+
+    it(`${name} rejects a supply line type outside Poster's documented 1/4/5`, () => {
+      expect(() => parseSupply(name, [{ id: 138, type: 2, num: 3, sum: 6 }])).toThrow();
+    });
+  }
+
+  it('creates a supply nesting supply/ingredient, with comment sent as supply_comment', () => {
+    const tool = find(storageTools, 'poster_storage_create_supply');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('storage.createSupply');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ supplier_id: 1, storage_id: 1 })).toThrow();
+
+    const parsed = schema.parse({
+      supplier_id: 1,
+      storage_id: 1,
+      date: '2025-01-15 10:00:00',
+      comment: 'weekly delivery',
+      account_id: 10,
+      ingredients: [{ id: 138, type: 1, num: 3, sum: 6, packing: 2, tax_id: 5 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      supply: {
+        supplier_id: 1,
+        storage_id: 1,
+        date: '2025-01-15 10:00:00',
+        supply_comment: 'weekly delivery',
+        account_id: 10,
+      },
+      ingredient: [{ id: 138, type: 1, num: 3, sum: 6, packing: 2, tax_id: 5 }],
+    });
+  });
+
+  it('updates a supply by supply_id, requiring supplier/storage/date even when unchanged', () => {
+    const tool = find(storageTools, 'poster_storage_update_supply');
+    expect(tool.kind).toBe('write');
+    expect(tool.annotations.idempotentHint).toBe(true);
+    expect(tool.posterMethod).toBe('storage.updateSupply');
+    const schema = z.object(tool.inputSchema);
+    expect(() =>
+      schema.parse({ supply_id: 51, ingredients: [{ id: 138, type: 4, num: 3, sum: 6 }] }),
+    ).toThrow();
+
+    const parsed = schema.parse({
+      supply_id: 51,
+      supplier_id: 1,
+      storage_id: 1,
+      date: '2025-01-15 10:00:00',
+      ingredients: [{ id: 138, type: 4, num: 3, sum: 6 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      supply: {
+        supply_id: 51,
+        supplier_id: 1,
+        storage_id: 1,
+        date: '2025-01-15 10:00:00',
+        supply_comment: undefined,
+        account_id: undefined,
+      },
+      ingredient: [{ id: 138, type: 4, num: 3, sum: 6, packing: undefined, tax_id: undefined }],
+    });
+  });
+});
+
+describe('supply and write-off delete tools', () => {
+  it('deletes a supply by supply_id as a delete-kind tool', () => {
+    const tool = find(storageTools, 'poster_storage_delete_supply');
+    expect(tool.kind).toBe('delete');
+    expect(tool.annotations.destructiveHint).toBe(true);
+    expect(tool.posterMethod).toBe('storage.deleteSupply');
+    expect(tool.httpMethod).toBe('POST');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+
+    const parsed = schema.parse({ supply_id: 7 });
+    expect(tool.buildRequest(parsed).body).toEqual({ supply_id: 7 });
+  });
+
+  it('deletes a write-off by write_off_id as a delete-kind tool', () => {
+    const tool = find(storageTools, 'poster_storage_delete_write_off');
+    expect(tool.kind).toBe('delete');
+    expect(tool.annotations.destructiveHint).toBe(true);
+    expect(tool.posterMethod).toBe('storage.deleteWriteOff');
+    expect(tool.httpMethod).toBe('POST');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+
+    const parsed = schema.parse({ write_off_id: 60 });
+    expect(tool.buildRequest(parsed).body).toEqual({ write_off_id: 60 });
   });
 });
