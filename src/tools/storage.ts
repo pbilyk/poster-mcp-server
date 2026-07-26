@@ -8,19 +8,89 @@ import {
 } from './supplySettlement.js';
 import { defineTool } from './types.js';
 
-const supplyIngredient = z.object({
-  id: positiveInt.describe('Ingredient or product ID.'),
-  type: z.coerce.number().int().min(1).max(5),
-  num: z.coerce.number().positive().describe('Quantity supplied.'),
-  sum: z.coerce.number().nonnegative().describe('Total cost for this line.'),
+/**
+ * Poster's supply line `sum` is the price per UNIT excluding tax -- NOT the line total, which is
+ * the easiest thing to get wrong here since a supplier invoice prints line totals. Rather than
+ * only document that, this schema takes either: pass `sum` when you already have a unit price, or
+ * `total_cost` when you have the invoice's line total and let `toSupplyLine` divide it by `num`.
+ * Exactly one of the two is required, so a total can't be silently misread as a unit price.
+ */
+const supplyIngredient = z
+  .object({
+    id: positiveInt.describe('Ingredient, product, or product-modifier ID.'),
+    type: z
+      .union([z.literal(1), z.literal(4), z.literal(5)])
+      .describe('1 = product/dish, 4 = ingredient, 5 = product modifier.'),
+    num: z.coerce.number().positive().describe('Quantity supplied, in the line unit or pack.'),
+    sum: z.coerce
+      .number()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Price per UNIT excluding tax, in major currency units -- not the line total. Pass ' +
+          'total_cost instead if what you have is the whole-line cost.',
+      ),
+    total_cost: z.coerce
+      .number()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Whole-line cost excluding tax, in major currency units. Divided by num into the ' +
+          "per-unit price Poster's `sum` actually wants. Alternative to sum, not an extra field.",
+      ),
+    packing: positiveInt.optional().describe('Pack ID.'),
+    tax_id: positiveInt.optional().describe('Tax ID to apply to this line.'),
+  })
+  .refine((line) => (line.sum === undefined) !== (line.total_cost === undefined), {
+    message: 'Provide exactly one of sum (price per unit) or total_cost (whole-line cost).',
+  });
+
+/**
+ * Poster's write-off lines carry no price at all -- it values the waste itself from the stock's
+ * own cost. An earlier version of this schema had a required `sum` field described as the line
+ * total; it was neither of those things and is gone rather than renamed.
+ */
+const writeOffIngredient = z.object({
+  id: positiveInt.describe('Ingredient, product, dish, prepack, or product-modifier ID.'),
+  type: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(5)
+    .describe(
+      '1 = product, 2 = dish (tech card), 3 = prepack, 4 = ingredient, 5 = product modifier.',
+    ),
+  weight: z.coerce.number().positive().describe('Quantity written off.'),
+  packing: positiveInt.optional().describe('Pack ID.'),
+  reason: z.string().max(2000).optional().describe('Comment for this line.'),
 });
 
-const writeOffIngredient = z.object({
-  id: positiveInt.describe('Ingredient or product ID.'),
-  type: z.coerce.number().int().min(1).max(5),
-  weight: z.coerce.number().positive().describe('Quantity written off.'),
-  sum: z.coerce.number().nonnegative().describe('Total cost for this line.'),
-});
+/** Places the derived per-unit price is rounded to when it comes from a `total_cost`. */
+const SUPPLY_UNIT_PRICE_DECIMALS = 4;
+
+interface SupplyLineInput {
+  id: number;
+  type: number;
+  num: number;
+  sum?: number;
+  total_cost?: number;
+  packing?: number;
+  tax_id?: number;
+}
+
+/**
+ * Normalizes one supply line into the body Poster wants: `total_cost` becomes a per-unit `sum`,
+ * rounded to SUPPLY_UNIT_PRICE_DECIMALS places -- so a total that doesn't divide evenly by `num`
+ * can land a fraction of a cent away from the original once Poster multiplies back out.
+ */
+function toSupplyLine(line: SupplyLineInput): Record<string, number | undefined> {
+  const { total_cost: totalCost, ...rest } = line;
+  const factor = 10 ** SUPPLY_UNIT_PRICE_DECIMALS;
+  const sum =
+    line.sum ??
+    (totalCost === undefined ? 0 : Math.round((totalCost / line.num) * factor) / factor);
+  return { ...rest, sum };
+}
 
 /** Poster's transfer line type enum -- differs from the tech-card 1/2 enum. */
 const movingIngredient = z.object({
@@ -221,16 +291,89 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_get_supply',
+    title: 'Get a stock supply (contents)',
+    description:
+      'Retrieves one supply by ID, broken down per line: ingredient_id/product_id, ' +
+      'supply_ingredient_num (quantity), supply_ingredient_sum, ingredient_name, ingredient_unit, ' +
+      'pack_id, and tax_id -- the detail poster_storage_get_supplies (a list of headers only) ' +
+      'does not carry, and the way to read the current lines before rewriting them with ' +
+      'poster_storage_update_supply. Lines with ing_delete="1" are soft-deleted in Poster. ' +
+      'in_inventory="1" means the supply already falls inside a completed inventory check. Two ' +
+      "of Poster's own inconsistencies pass through unchanged here: the per-line `type` enum in " +
+      'this response is documented as 1 = ingredient, 2 = product, 3 = modifier, 4 = dish, ' +
+      '5 = prepack -- NOT the 1/4/5 write enum the create/update tools take -- and supply_sum ' +
+      'appears already in major currency units in this endpoint (unlike storage.getSupplies, ' +
+      'which documents minor units and is divided by 100 there), so nothing is converted here. ' +
+      "Both are doc-derived, not live-verified: check the first real result's totals against " +
+      "Poster's admin UI.",
+    kind: 'read',
+    posterMethod: 'storage.getSupply',
+    httpMethod: 'GET',
+    inputSchema: {
+      supply_id: positiveInt.describe('Supply ID (from poster_storage_get_supplies).'),
+    },
+    buildRequest: (input) => ({ query: { supply_id: input.supply_id } }),
+  }),
+
+  defineTool({
     name: 'poster_storage_get_suppliers',
     title: 'List suppliers',
     description:
-      'Lists suppliers on the account (name, phone, address, comment) -- for resolving who to ' +
-      'contact when reconciling a payment report drafted from poster_storage_get_supplies.',
+      'Lists suppliers on the account: supplier_id, supplier_name, supplier_phone, ' +
+      'supplier_adress (Poster spells it with one "d"), supplier_comment, supplier_code (EDRPOU) ' +
+      'and supplier_tin. The source of the supplier_id that poster_storage_create_supply and ' +
+      'poster_storage_update_supply require, and for resolving who to contact when reconciling a ' +
+      'payment report drafted from poster_storage_get_supplies. Entries with delete="1" are ' +
+      'soft-deleted in Poster and are returned here as-is, unfiltered.',
     kind: 'read',
     posterMethod: 'storage.getSuppliers',
     httpMethod: 'GET',
-    inputSchema: {},
-    buildRequest: () => ({}),
+    inputSchema: {
+      id_1c: z
+        .boolean()
+        .optional()
+        .describe("Also return each supplier's 1C accounting ID. Sent to Poster as id_1c."),
+    },
+    buildRequest: (input) => ({ query: { id_1c: input.id_1c } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_create_supplier',
+    title: 'Create a supplier',
+    description:
+      'Creates a supplier, returning the new supplier_id for use in ' +
+      'poster_storage_create_supply. Only supplier_name is required. Note what Poster does NOT ' +
+      'offer here: there is no updateSupplier and no deleteSupplier in the public Web API (the ' +
+      'storage namespace ships getSuppliers and createSupplier and nothing else for suppliers), ' +
+      'so a typo in a name, a changed phone number, or retiring a supplier is admin-UI-only work ' +
+      '-- do not create a second supplier as a way to "edit" the first, it will split that ' +
+      "supplier's supply history in two. Poster's docs type phone/code/tin as integers, but its " +
+      'own getSuppliers returns them as strings and real numbers carry a leading "+", so they are ' +
+      'accepted as strings here and passed through unchanged. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.createSupplier',
+    httpMethod: 'POST',
+    inputSchema: {
+      supplier_name: z.string().min(1).max(255).describe('Supplier name.'),
+      supplier_address: z.string().max(500).optional().describe('Postal address.'),
+      supplier_phone: z.string().min(1).max(32).optional().describe('Phone number.'),
+      supplier_code: z.string().max(32).optional().describe('EDRPOU registration code.'),
+      supplier_tin: z.string().max(32).optional().describe('Taxpayer identification number.'),
+      supplier_comment: z.string().max(2000).optional().describe('Comment about the supplier.'),
+    },
+    // Poster's own body key is the misspelled supplier_adress (one "d"); the parameter is exposed
+    // spelled correctly here so callers aren't required to reproduce the typo.
+    buildRequest: (input) => ({
+      body: {
+        supplier_name: input.supplier_name,
+        supplier_adress: input.supplier_address,
+        supplier_phone: input.supplier_phone,
+        supplier_code: input.supplier_code,
+        supplier_tin: input.supplier_tin,
+        supplier_comment: input.supplier_comment,
+      },
+    }),
   }),
 
   defineTool({
@@ -403,24 +546,83 @@ export const storageTools = [
     name: 'poster_storage_create_supply',
     title: 'Record a stock supply',
     description:
-      'Records a supply delivery (adds stock) from a supplier. Requires POSTER_ALLOW_WRITE=true.',
+      'Records a supply delivery (adds stock) from a supplier. Each line is priced by Poster ' +
+      "per UNIT excluding tax (its `sum`), NOT by line total -- so pass `sum` only when that's " +
+      'what you have, and `total_cost` when you are copying a whole-line cost off an invoice ' +
+      '(it is divided by num for you, rounded to 4 decimal places). Exactly one of the two is ' +
+      'required per line. Line type: 1 = product/dish, 4 = ingredient, 5 = product modifier. ' +
+      'account_id is the payer account to bill this supply against (see ' +
+      'poster_finance_get_accounts) -- setting it does not record a payment; a supply carrying ' +
+      'one can still be entirely unpaid, as poster_storage_get_supplies explains. Requires ' +
+      'POSTER_ALLOW_WRITE=true. Returns the new supply ID.',
     kind: 'write',
     posterMethod: 'storage.createSupply',
     httpMethod: 'POST',
     inputSchema: {
-      supplier_id: positiveInt,
-      storage_id: positiveInt,
-      date: dateYmdHis,
-      ingredients: supplyIngredient.array().min(1).max(200),
+      supplier_id: positiveInt.describe('Supplier ID (see poster_storage_get_suppliers).'),
+      storage_id: positiveInt.describe('Storage the stock arrives at.'),
+      date: dateYmdHis.describe('Supply date, "YYYY-MM-DD HH:MM:SS".'),
+      comment: z.string().max(2000).optional().describe('Comment for the supply.'),
+      account_id: positiveInt.optional().describe('Payer account to bill the supply against.'),
+      ingredients: supplyIngredient.array().min(1).max(200).describe('Lines supplied.'),
     },
+    // Poster's body key for the comment is supply_comment, nested under `supply`.
     buildRequest: (input) => ({
       body: {
         supply: {
           supplier_id: input.supplier_id,
           storage_id: input.storage_id,
           date: input.date,
+          supply_comment: input.comment,
+          account_id: input.account_id,
         },
-        ingredient: input.ingredients,
+        ingredient: input.ingredients.map(toSupplyLine),
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_update_supply',
+    title: 'Update a stock supply',
+    description:
+      'Rewrites an existing supply: its supplier, storage, date, and full line list. The lines ' +
+      'REPLACE the existing ones (like a tech-card edit), so send every line you want the supply ' +
+      'to end up with, not just the changed ones -- fetch the current lines with ' +
+      'poster_storage_get_supply first. supplier_id, storage_id, and date are all required by ' +
+      'Poster on update even when unchanged. Line pricing works exactly as in ' +
+      'poster_storage_create_supply (`sum` is per unit; pass `total_cost` for a whole-line cost). ' +
+      'Editing a supply that already falls inside a closed inventory-check period, or one with ' +
+      'payments recorded against it, will shift stock and cost figures Poster has already ' +
+      'reported on -- neither case is rejected here, and how Poster reconciles it is not ' +
+      'live-verified. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.updateSupply',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      supply_id: positiveInt.describe('Supply ID to update (see poster_storage_get_supplies).'),
+      supplier_id: positiveInt.describe('Supplier ID (required by Poster even if unchanged).'),
+      storage_id: positiveInt.describe('Storage the stock arrived at.'),
+      date: dateYmdHis.describe('Supply date, "YYYY-MM-DD HH:MM:SS".'),
+      comment: z.string().max(2000).optional().describe('Comment for the supply.'),
+      account_id: positiveInt.optional().describe('Payer account to bill the supply against.'),
+      ingredients: supplyIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete replacement line list.'),
+    },
+    buildRequest: (input) => ({
+      body: {
+        supply: {
+          supply_id: input.supply_id,
+          supplier_id: input.supplier_id,
+          storage_id: input.storage_id,
+          date: input.date,
+          supply_comment: input.comment,
+          account_id: input.account_id,
+        },
+        ingredient: input.ingredients.map(toSupplyLine),
       },
     }),
   }),
@@ -433,8 +635,9 @@ export const storageTools = [
       'inventory-check period the waste was made in -- Poster rejects dates outside it), storage, ' +
       'and full ingredient list (this replaces the lines, like a tech-card edit). Line type enum: ' +
       '1 = product, 2 = dish, 3 = prepack, 4 = ingredient, 5 = product modifier -- broader than ' +
-      "create_moving's 1/4/5. sum is cost per unit in major currency units per Poster's docs. " +
-      'Requires POSTER_ALLOW_WRITE=true.',
+      "create_moving's 1/4/5. Lines carry no price: Poster values the waste itself from the " +
+      "stock's own cost, so there is no per-line sum or total to pass (an earlier version of " +
+      'this tool wrongly accepted one). Requires POSTER_ALLOW_WRITE=true.',
     kind: 'write',
     posterMethod: 'storage.updateWriteOff',
     httpMethod: 'POST',
@@ -465,20 +668,70 @@ export const storageTools = [
     name: 'poster_storage_create_write_off',
     title: 'Record a stock write-off',
     description:
-      'Writes off stock as waste/loss. Irreversible in Poster. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+      'Writes off stock as waste/loss. Line type: 1 = product, 2 = dish (tech card), ' +
+      '3 = prepack, 4 = ingredient, 5 = product modifier. Lines carry no price -- Poster values ' +
+      "the waste itself from the stock's own cost. Deducts stock immediately; " +
+      'poster_storage_delete_write_off can remove the record afterwards, but treat this as ' +
+      'irreversible in Poster. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
     kind: 'delete',
     posterMethod: 'storage.createWriteOff',
     httpMethod: 'POST',
     inputSchema: {
-      storage_id: positiveInt,
-      date: dateYmdHis,
-      ingredients: writeOffIngredient.array().min(1).max(200),
+      storage_id: positiveInt.describe('Storage the waste leaves.'),
+      date: dateYmdHis.describe('Waste date, "YYYY-MM-DD HH:MM:SS".'),
+      ingredients: writeOffIngredient.array().min(1).max(200).describe('Lines written off.'),
+      reason_id: positiveInt.optional().describe('Waste reason ID, applied to the whole record.'),
     },
     buildRequest: (input) => ({
       body: {
         write_off: { storage_id: input.storage_id, date: input.date },
         ingredient: input.ingredients,
+        reason_id: input.reason_id,
       },
     }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_delete_supply',
+    title: 'Delete a stock supply',
+    description:
+      'Permanently deletes a supply delivery, reversing the stock it added. Read it with ' +
+      'poster_storage_get_supply first -- this takes no confirmation and there is no undo. Two ' +
+      'consequences Poster does not warn about and that are not live-verified here: a supply ' +
+      'already inside a completed inventory check (in_inventory="1") backdates a change into a ' +
+      'period already reported on, and any finance transaction recorded as paying the supply off ' +
+      '(binding_type=12, the pairing poster_storage_get_supplies derives debt_sum from) is a ' +
+      'separate ledger record that this does NOT remove -- it will be left pointing at a supply ' +
+      'that no longer exists. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'storage.deleteSupply',
+    httpMethod: 'POST',
+    inputSchema: {
+      supply_id: positiveInt.describe('Supply ID to delete (see poster_storage_get_supplies).'),
+    },
+    buildRequest: (input) => ({ body: { supply_id: input.supply_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_delete_write_off',
+    title: 'Delete a stock write-off',
+    description:
+      'Permanently deletes a write-off record, returning the written-off stock to the storage. ' +
+      'No undo. Covers write-offs Poster recorded itself as well as manual ones (see the `type` ' +
+      'field on poster_storage_get_write_offs: 1 = waste, 2 = manual waste, 4 = transfer) -- ' +
+      'deleting the write-off half of a stock transfer would leave that transfer inconsistent, so ' +
+      'check what you are deleting first; nothing here blocks it. Whether Poster accepts deleting ' +
+      'a write-off inside a completed inventory-check period is not verified (updateWriteOff ' +
+      'rejects dates outside one, so expect a Poster-side error rather than a silent success). ' +
+      'Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'storage.deleteWriteOff',
+    httpMethod: 'POST',
+    inputSchema: {
+      write_off_id: positiveInt.describe(
+        'Write-off ID to delete (see poster_storage_get_write_offs).',
+      ),
+    },
+    buildRequest: (input) => ({ body: { write_off_id: input.write_off_id } }),
   }),
 ];

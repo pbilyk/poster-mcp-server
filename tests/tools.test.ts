@@ -193,11 +193,12 @@ describe('storage tool definitions', () => {
     expect(() => schema.parse({ dateFrom: '2025-01-01' })).toThrow();
   });
 
-  it('takes no parameters for the supplier list', () => {
+  // The supplier list takes only the optional 1C-accounting-ID flag; omitting it sends nothing.
+  it('takes no required parameters for the supplier list', () => {
     const tool = find(storageTools, 'poster_storage_get_suppliers');
     const schema = z.object(tool.inputSchema);
     expect(schema.parse({})).toEqual({});
-    expect(tool.buildRequest({})).toEqual({});
+    expect(tool.buildRequest({})).toEqual({ query: { id_1c: undefined } });
   });
 
   it("translates write-off list dates to Poster's camelCase query params", () => {
