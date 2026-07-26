@@ -638,6 +638,59 @@ describe('supply line pricing (sum is per unit, not per line)', () => {
   });
 });
 
+describe('supplier tools', () => {
+  it('creates a supplier requiring only a name', () => {
+    const tool = find(storageTools, 'poster_storage_create_supplier');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('storage.createSupplier');
+    expect(tool.httpMethod).toBe('POST');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(() => schema.parse({ supplier_name: '' })).toThrow();
+
+    const parsed = schema.parse({ supplier_name: 'Volodymyr' });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      supplier_name: 'Volodymyr',
+      supplier_adress: undefined,
+      supplier_phone: undefined,
+      supplier_code: undefined,
+      supplier_tin: undefined,
+      supplier_comment: undefined,
+    });
+  });
+
+  // Poster's own body key is misspelled `supplier_adress`; we take the correct spelling and
+  // translate, so a caller writing the obvious thing doesn't silently lose the address.
+  it("maps supplier_address onto Poster's misspelled supplier_adress key", () => {
+    const tool = find(storageTools, 'poster_storage_create_supplier');
+    const parsed = z.object(tool.inputSchema).parse({
+      supplier_name: 'Volodymyr',
+      supplier_address: 'Nezalezhnosti st.',
+      supplier_phone: '+380671234567',
+      supplier_code: '32855961',
+      supplier_tin: '6449013711',
+      supplier_comment: 'Wine',
+    });
+    const body = tool.buildRequest(parsed).body as Record<string, unknown>;
+    expect(body.supplier_adress).toBe('Nezalezhnosti st.');
+    expect(body).not.toHaveProperty('supplier_address');
+    // A leading "+" survives: Poster documents these as integers but stores strings.
+    expect(body.supplier_phone).toBe('+380671234567');
+  });
+
+  it('passes the optional id_1c flag through on the suppliers list', () => {
+    const tool = find(storageTools, 'poster_storage_get_suppliers');
+    expect(tool.kind).toBe('read');
+    expect(tool.posterMethod).toBe('storage.getSuppliers');
+    expect(tool.buildRequest(z.object(tool.inputSchema).parse({})).query).toEqual({
+      id_1c: undefined,
+    });
+    expect(tool.buildRequest(z.object(tool.inputSchema).parse({ id_1c: true })).query).toEqual({
+      id_1c: true,
+    });
+  });
+});
+
 describe('supply and write-off delete tools', () => {
   it('deletes a supply by supply_id as a delete-kind tool', () => {
     const tool = find(storageTools, 'poster_storage_delete_supply');

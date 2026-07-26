@@ -320,13 +320,60 @@ export const storageTools = [
     name: 'poster_storage_get_suppliers',
     title: 'List suppliers',
     description:
-      'Lists suppliers on the account (name, phone, address, comment) -- for resolving who to ' +
-      'contact when reconciling a payment report drafted from poster_storage_get_supplies.',
+      'Lists suppliers on the account: supplier_id, supplier_name, supplier_phone, ' +
+      'supplier_adress (Poster spells it with one "d"), supplier_comment, supplier_code (EDRPOU) ' +
+      'and supplier_tin. The source of the supplier_id that poster_storage_create_supply and ' +
+      'poster_storage_update_supply require, and for resolving who to contact when reconciling a ' +
+      'payment report drafted from poster_storage_get_supplies. Entries with delete="1" are ' +
+      'soft-deleted in Poster and are returned here as-is, unfiltered.',
     kind: 'read',
     posterMethod: 'storage.getSuppliers',
     httpMethod: 'GET',
-    inputSchema: {},
-    buildRequest: () => ({}),
+    inputSchema: {
+      id_1c: z
+        .boolean()
+        .optional()
+        .describe("Also return each supplier's 1C accounting ID. Sent to Poster as id_1c."),
+    },
+    buildRequest: (input) => ({ query: { id_1c: input.id_1c } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_create_supplier',
+    title: 'Create a supplier',
+    description:
+      'Creates a supplier, returning the new supplier_id for use in ' +
+      'poster_storage_create_supply. Only supplier_name is required. Note what Poster does NOT ' +
+      'offer here: there is no updateSupplier and no deleteSupplier in the public Web API (the ' +
+      'storage namespace ships getSuppliers and createSupplier and nothing else for suppliers), ' +
+      'so a typo in a name, a changed phone number, or retiring a supplier is admin-UI-only work ' +
+      '-- do not create a second supplier as a way to "edit" the first, it will split that ' +
+      "supplier's supply history in two. Poster's docs type phone/code/tin as integers, but its " +
+      'own getSuppliers returns them as strings and real numbers carry a leading "+", so they are ' +
+      'accepted as strings here and passed through unchanged. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.createSupplier',
+    httpMethod: 'POST',
+    inputSchema: {
+      supplier_name: z.string().min(1).max(255).describe('Supplier name.'),
+      supplier_address: z.string().max(500).optional().describe('Postal address.'),
+      supplier_phone: z.string().min(1).max(32).optional().describe('Phone number.'),
+      supplier_code: z.string().max(32).optional().describe('EDRPOU registration code.'),
+      supplier_tin: z.string().max(32).optional().describe('Taxpayer identification number.'),
+      supplier_comment: z.string().max(2000).optional().describe('Comment about the supplier.'),
+    },
+    // Poster's own body key is the misspelled supplier_adress (one "d"); the parameter is exposed
+    // spelled correctly here so callers aren't required to reproduce the typo.
+    buildRequest: (input) => ({
+      body: {
+        supplier_name: input.supplier_name,
+        supplier_adress: input.supplier_address,
+        supplier_phone: input.supplier_phone,
+        supplier_code: input.supplier_code,
+        supplier_tin: input.supplier_tin,
+        supplier_comment: input.supplier_comment,
+      },
+    }),
   }),
 
   defineTool({
