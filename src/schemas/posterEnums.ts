@@ -94,6 +94,32 @@ export const REPORT_MOVEMENT_FILTER_TYPE: PosterEnum = {
   values: { ingredient: 1, product: 2, modifier: 3, dish: 4, prepack: 5 },
 };
 
+/**
+ * Enums that classify something other than an entity kind, so they have no place in the
+ * EntityKind pivot and cannot be translated -- but their description text should still be
+ * generated from one declaration rather than retyped into each tool.
+ */
+export type ValueEnum = Readonly<Record<number, string>>;
+
+/** storage.getIngredientWriteOff's `type`: which OPERATION produced a write-off row. */
+export const WRITE_OFF_OPERATION_TYPE: ValueEnum = {
+  1: 'waste',
+  2: 'manual waste',
+  4: 'transfer between storages',
+};
+
+/** storage.getPacks / getPack `type`. */
+export const PACK_TYPE: ValueEnum = { 0: 'basic', 1: 'custom' };
+
+/** Renders a value enum as description text, e.g. "1 = waste, 2 = manual waste". */
+export function describeValueEnum(source: ValueEnum): string {
+  return Object.entries(source)
+    .map(([value, label]) => [Number(value), label] as const)
+    .sort(([a], [b]) => a - b)
+    .map(([value, label]) => `${value} = ${label}`)
+    .join(', ');
+}
+
 /** The integer this enum uses for `kind`, or undefined if the enum cannot express that kind. */
 export function encodeEntityType(target: PosterEnum, kind: EntityKind): number | undefined {
   return target.values[kind];

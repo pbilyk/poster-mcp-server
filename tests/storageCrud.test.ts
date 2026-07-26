@@ -47,6 +47,100 @@ describe('lookup tools for reason_id and packing', () => {
   });
 });
 
+describe('manual waste read tools', () => {
+  it('lists wastes with a compact date range, sending no flag unless asked', () => {
+    const tool = find('poster_storage_get_wastes');
+    expect(tool.kind).toBe('read');
+    expect(tool.posterMethod).toBe('storage.getWastes');
+    const schema = z.object(tool.inputSchema);
+    // Both dates are optional: Poster defaults to the last month.
+    expect(tool.buildRequest(schema.parse({})).query).toEqual({
+      dateFrom: undefined,
+      dateTo: undefined,
+      '1c_id': undefined,
+    });
+
+    const parsed = schema.parse({ date_from: '20250101', date_to: '20250131' });
+    expect(tool.buildRequest(parsed).query).toEqual({
+      dateFrom: '20250101',
+      dateTo: '20250131',
+      '1c_id': undefined,
+    });
+  });
+
+  it('rejects a hyphenated date, since this endpoint wants YYYYMMDD', () => {
+    const tool = find('poster_storage_get_wastes');
+    expect(() => {
+      z.object(tool.inputSchema).parse({ date_from: '2025-01-01' });
+    }).toThrow();
+  });
+
+  // Poster spells the include-deleted flag `1c_id` and wants a literal true.
+  it("maps include_deleted onto Poster's 1c_id flag", () => {
+    const tool = find('poster_storage_get_wastes');
+    const parsed = z.object(tool.inputSchema).parse({ include_deleted: true });
+    expect(tool.buildRequest(parsed).query).toMatchObject({ '1c_id': true });
+    const off = z.object(tool.inputSchema).parse({ include_deleted: false });
+    expect(tool.buildRequest(off).query).toMatchObject({ '1c_id': undefined });
+  });
+
+  it('fetches one waste by required waste_id', () => {
+    const tool = find('poster_storage_get_waste');
+    expect(tool.kind).toBe('read');
+    expect(tool.posterMethod).toBe('storage.getWaste');
+    const schema = z.object(tool.inputSchema);
+    expect(() => {
+      schema.parse({});
+    }).toThrow();
+    expect(tool.buildRequest(schema.parse({ waste_id: 12 })).query).toEqual({ waste_id: 12 });
+  });
+
+  it('annotates waste elements with the write-off type, converting no amount', async () => {
+    const tool = find('poster_storage_get_waste');
+    const raw = {
+      waste_id: '12',
+      total_sum: '15000',
+      elements: [
+        // Read type 10 = ingredient, which a write-off line numbers 4.
+        { type: 10, product_id: '5', count: 1, ingredients: [{ weight: '2', cost: '300' }] },
+        // Read type 3 = prepack; a write-off line CAN hold one, unlike a supply line.
+        { type: 3, product_id: '9', count: 1 },
+      ],
+    };
+
+    const out = (await tool.transformResponse!(raw, {}, {} as never)) as {
+      total_sum: string;
+      elements: Record<string, unknown>[];
+    };
+
+    expect(out.total_sum).toBe('15000');
+    expect(out.elements[0]).toMatchObject({
+      type: 10,
+      entity_kind: 'ingredient',
+      write_off_line_type: 4,
+    });
+    // The nested ingredient rows are untouched -- cost stays exactly as Poster sent it.
+    expect(out.elements[0]?.ingredients).toEqual([{ weight: '2', cost: '300' }]);
+    expect(out.elements[1]).toMatchObject({ entity_kind: 'prepack', write_off_line_type: 3 });
+  });
+
+  it('reports an unrecognized element type as null with a note, never a guess', async () => {
+    const tool = find('poster_storage_get_waste');
+    const out = (await tool.transformResponse!({ elements: [{ type: 99 }] }, {}, {} as never)) as {
+      elements: Record<string, unknown>[];
+    };
+    expect(out.elements[0]?.write_off_line_type).toBeNull();
+    expect(out.elements[0]?.entity_kind).toBeNull();
+    expect(String(out.elements[0]?.write_off_line_type_note)).toContain('99');
+  });
+
+  it('leaves a response with no elements array alone', async () => {
+    const tool = find('poster_storage_get_waste');
+    const raw = { waste_id: '12', total_sum: '1' };
+    expect(await tool.transformResponse!(raw, {}, {} as never)).toEqual(raw);
+  });
+});
+
 describe('single-storage read tool', () => {
   it('fetches one storage by required storage_id', () => {
     const tool = find('poster_storage_get_storage');

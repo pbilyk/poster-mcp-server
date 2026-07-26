@@ -5,13 +5,16 @@ import {
   LEFTOVERS_FILTER_TYPE,
   MANUFACTURE_PRODUCT_TYPE,
   MOVING_LINE_TYPE,
+  PACK_TYPE,
   READ_ENTITY_TYPE,
   REPORT_MOVEMENT_FILTER_TYPE,
   SUPPLY_LINE_TYPE,
   TECH_CARD_ELEMENT_TYPE,
   WRITE_OFF_LINE_TYPE,
+  WRITE_OFF_OPERATION_TYPE,
   decodeEntityType,
   describeEntityEnum,
+  describeValueEnum,
   encodeEntityType,
   entityEnumValues,
   entityTypeSchema,
@@ -64,6 +67,18 @@ describe('the enum tables match Poster docs exactly', () => {
     expect(encodeEntityType(LEFTOVERS_FILTER_TYPE, 'ingredient')).toBe(4);
     expect(encodeEntityType(REPORT_MOVEMENT_FILTER_TYPE, 'ingredient')).toBe(1);
     expect(encodeEntityType(REPORT_MOVEMENT_FILTER_TYPE, 'product')).toBe(2);
+  });
+});
+
+describe('value enums (not entity kinds, so not translatable)', () => {
+  it('renders the write-off OPERATION enum, which is a different axis entirely', () => {
+    expect(describeValueEnum(WRITE_OFF_OPERATION_TYPE)).toBe(
+      '1 = waste, 2 = manual waste, 4 = transfer between storages',
+    );
+  });
+
+  it('renders the pack enum including its zero value', () => {
+    expect(describeValueEnum(PACK_TYPE)).toBe('0 = basic, 1 = custom');
   });
 });
 
@@ -135,6 +150,15 @@ describe('translateEntityType', () => {
     for (const value of entityEnumValues(READ_ENTITY_TYPE)) {
       const out = translateEntityType(READ_ENTITY_TYPE, SUPPLY_LINE_TYPE, value);
       if (out.ok) expect(entityEnumValues(SUPPLY_LINE_TYPE)).toContain(out.value);
+    }
+  });
+
+  // Write-off lines number all five kinds, so unlike supply lines nothing is unrepresentable --
+  // this is what lets poster_storage_get_waste annotate every element.
+  it('translates every read value onto a write-off line without a single failure', () => {
+    for (const value of entityEnumValues(READ_ENTITY_TYPE)) {
+      const out = translateEntityType(READ_ENTITY_TYPE, WRITE_OFF_LINE_TYPE, value);
+      expect(out.ok).toBe(true);
     }
   });
 });
