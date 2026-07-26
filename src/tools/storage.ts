@@ -129,15 +129,28 @@ export const storageTools = [
     name: 'poster_storage_get_leftovers',
     title: 'Get inventory leftovers',
     description:
-      'Retrieves current stock levels for ingredients, products, and semi-finished goods across storages.',
+      'Retrieves current stock levels for ingredients, products, and semi-finished goods across ' +
+      "storages. Mind the `type` filter's enum: it is specific to this endpoint and conflicts " +
+      'numerically with other storage endpoints (storage.getReportMovement uses 1 = ingredient / ' +
+      '2 = product for the same parameter name, close to the reverse of this one), so do not ' +
+      'carry a type value over from another storage tool.',
     kind: 'read',
     posterMethod: 'storage.getStorageLeftovers',
     httpMethod: 'GET',
     inputSchema: {
-      storage_id: positiveInt.optional(),
-      type: z.coerce.number().int().min(1).max(5).optional(),
-      category_id: positiveInt.optional(),
-      zero_leftovers: z.boolean().optional(),
+      storage_id: positiveInt.optional().describe('Only return stock in this storage.'),
+      type: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(5)
+        .optional()
+        .describe(
+          'Entity type to return: 1 = product, 2 = manufactured dish, 3 = produced ' +
+            'semi-finished product, 4 = ingredient, 5 = product modifier. Omit for all.',
+        ),
+      category_id: positiveInt.optional().describe('Only return stock in this category.'),
+      zero_leftovers: z.boolean().optional().describe('Include items with zero stock.'),
     },
     buildRequest: (input) => ({
       query: {
@@ -301,9 +314,12 @@ export const storageTools = [
       'does not carry, and the way to read the current lines before rewriting them with ' +
       'poster_storage_update_supply. Lines with ing_delete="1" are soft-deleted in Poster. ' +
       'in_inventory="1" means the supply already falls inside a completed inventory check. Two ' +
-      "of Poster's own inconsistencies pass through unchanged here: the per-line `type` enum in " +
-      'this response is documented as 1 = ingredient, 2 = product, 3 = modifier, 4 = dish, ' +
-      '5 = prepack -- NOT the 1/4/5 write enum the create/update tools take -- and supply_sum ' +
+      "of Poster's own inconsistencies pass through unchanged here. First, the per-line `type` in " +
+      'this response is a DIFFERENT enum from the 1/4/5 one create/update_supply take: 1 = ' +
+      'product, 2 = manufactured dish, 3 = manufactured prepack, 8 = product modification, ' +
+      '10 = ingredient (the same enum storage.getWaste returns). Do not feed a type read from ' +
+      'here straight back into a write call -- an ingredient reads as 10 and writes as 4, and a ' +
+      'dish reads as 2 while write type 2 is not even valid for a supply. Second, supply_sum ' +
       'appears already in major currency units in this endpoint (unlike storage.getSupplies, ' +
       'which documents minor units and is divided by 100 there), so nothing is converted here. ' +
       "Both are doc-derived, not live-verified: check the first real result's totals against " +
