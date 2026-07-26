@@ -38,7 +38,7 @@ const supplyIngredient = z
         'Whole-line cost excluding tax, in major currency units. Divided by num into the ' +
           "per-unit price Poster's `sum` actually wants. Alternative to sum, not an extra field.",
       ),
-    packing: positiveInt.optional().describe('Pack ID.'),
+    packing: positiveInt.optional().describe('Pack ID (see poster_storage_get_packs).'),
     tax_id: positiveInt.optional().describe('Tax ID to apply to this line.'),
   })
   .refine((line) => (line.sum === undefined) !== (line.total_cost === undefined), {
@@ -61,7 +61,7 @@ const writeOffIngredient = z.object({
       '1 = product, 2 = dish (tech card), 3 = prepack, 4 = ingredient, 5 = product modifier.',
     ),
   weight: z.coerce.number().positive().describe('Quantity written off.'),
-  packing: positiveInt.optional().describe('Pack ID.'),
+  packing: positiveInt.optional().describe('Pack ID (see poster_storage_get_packs).'),
   reason: z.string().max(2000).optional().describe('Comment for this line.'),
 });
 
@@ -100,7 +100,8 @@ const movingIngredient = z.object({
     .describe('1 = product/dish/prepack, 4 = ingredient, 5 = product modifier.'),
   num: z.coerce.number().positive().describe('Quantity transferred.'),
   sum: z.coerce.number().nonnegative().describe('Cost per unit, in major currency units.'),
-  packing: positiveInt.optional().describe('Pack ID.'),
+  packing: positiveInt.optional().describe('Pack ID (see poster_storage_get_packs).'),
+  reason: z.string().max(2000).optional().describe('Comment for this line.'),
 });
 
 const manufactureProduct = z.object({
@@ -423,6 +424,67 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_get_storage',
+    title: 'Get a storage',
+    description:
+      'Retrieves one storage location by ID: storage_name, storage_adress (Poster spells it with ' +
+      'one "d"), and the delete flag ("1" = soft-deleted in Poster). Use ' +
+      'poster_storage_get_storages to list them all.',
+    kind: 'read',
+    posterMethod: 'storage.getStorage',
+    httpMethod: 'GET',
+    inputSchema: {
+      storage_id: positiveInt.describe('Storage ID (from poster_storage_get_storages).'),
+    },
+    buildRequest: (input) => ({ query: { storage_id: input.storage_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_waste_reasons',
+    title: 'List waste reasons',
+    description:
+      'Lists the waste/write-off reasons configured on the account (reason_id, name) -- the source ' +
+      'of the reason_id that poster_storage_create_write_off and poster_storage_update_write_off ' +
+      'accept. Without this there is no way to discover a valid reason_id short of reading it off ' +
+      "Poster's admin UI. Read-only: the public API cannot create or edit reasons.",
+    kind: 'read',
+    posterMethod: 'storage.getWasteReasons',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_packs',
+    title: 'List packs',
+    description:
+      'Lists packaging units (pack_id, name, unit of kg/p/l, count, and type: 0 = basic, ' +
+      '1 = custom) -- the source of the pack_id that the optional `packing` field on supply, ' +
+      'transfer, and write-off lines takes. Those tools accept a packing ID but had no way to ' +
+      'discover one before this.',
+    kind: 'read',
+    posterMethod: 'storage.getPacks',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_pack',
+    title: 'Get a pack',
+    description:
+      'Retrieves one packaging unit by ID (name, unit, count, type). Same fields as the ' +
+      'poster_storage_get_packs list entry.',
+    kind: 'read',
+    posterMethod: 'storage.getPack',
+    httpMethod: 'GET',
+    inputSchema: {
+      pack_id: positiveInt.describe('Pack ID (from poster_storage_get_packs).'),
+    },
+    buildRequest: (input) => ({ query: { pack_id: input.pack_id } }),
+  }),
+
+  defineTool({
     name: 'poster_storage_get_moves',
     title: 'List stock transfers (Переміщення)',
     description:
@@ -525,6 +587,47 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_update_moving',
+    title: 'Update a stock transfer',
+    description:
+      'Rewrites an existing transfer: its date, both storages, and full line list. The lines ' +
+      'REPLACE the existing ones, so send every line the transfer should end up with -- read the ' +
+      'current ones with poster_storage_get_move first. Line enum and per-unit `sum` work exactly ' +
+      "as in poster_storage_create_moving. Poster's own docs disagree with themselves on the two " +
+      'storage keys here (the parameter table says from_storage_id/to_storage_id, the request ' +
+      'example says from_storage/to_storage); the example is followed, matching createMoving. ' +
+      'Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.updateMoving',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      moving_id: positiveInt.describe('Transfer ID to update (moving_id from get_moves).'),
+      date: dateYmdHis.describe('Transfer date, "YYYY-MM-DD HH:MM:SS".'),
+      from_storage_id: positiveInt.describe('Storage the stock leaves.'),
+      to_storage_id: positiveInt.describe('Storage the stock arrives at.'),
+      comment: z.string().max(2000).optional().describe('Comment for the transfer.'),
+      ingredients: movingIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete replacement line list.'),
+    },
+    buildRequest: (input) => ({
+      body: {
+        moving: {
+          moving_id: input.moving_id,
+          date: input.date,
+          from_storage: input.from_storage_id,
+          to_storage: input.to_storage_id,
+          comment: input.comment,
+        },
+        ingredient: input.ingredients,
+      },
+    }),
+  }),
+
+  defineTool({
     name: 'poster_storage_create_manufacture',
     title: 'Record a manufacture (production batch)',
     description:
@@ -538,6 +641,37 @@ export const storageTools = [
       date: dateYmdHis.describe('Manufacture date, "YYYY-MM-DD HH:MM:SS".'),
       storage_id: positiveInt.describe('Storage the produced items go into.'),
       products: manufactureProduct.array().min(1).max(200).describe('Dishes/prepacks produced.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_update_manufacture',
+    title: 'Update a manufacture (production batch)',
+    description:
+      'Rewrites an existing production batch: its date, storage, and full product list. The ' +
+      'products REPLACE the existing ones, so send every one the batch should end up with -- read ' +
+      'the current ones with poster_storage_get_manufacture first. Changing what was produced also ' +
+      'changes which tech-card ingredients were consumed, so this moves stock in both directions; ' +
+      'how Poster reconciles that against an already-completed inventory check is not ' +
+      'live-verified. type: 1 = semi-finished product, 2 = dish. Unlike the transfer and supply ' +
+      'update tools, Poster takes these fields flat rather than nested. Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.updateManufacture',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      manufacture_id: positiveInt.describe(
+        'Manufacture ID to update (from poster_storage_get_manufactures).',
+      ),
+      date: dateYmdHis.describe('Manufacture date, "YYYY-MM-DD HH:MM:SS".'),
+      storage_id: positiveInt.describe('Storage the produced items go into.'),
+      products: manufactureProduct
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete replacement product list.'),
     },
     buildRequest: (input) => ({ body: input }),
   }),
@@ -628,6 +762,55 @@ export const storageTools = [
   }),
 
   defineTool({
+    name: 'poster_storage_create_storage',
+    title: 'Create a storage',
+    description:
+      'Creates a storage location, returning the new storage_id. Only storage_name is required. ' +
+      'Note the shape of what Poster offers: there is a createStorage and an updateStorage but no ' +
+      'deleteStorage in the public API, so retiring a storage is admin-UI-only work (the delete ' +
+      'flag poster_storage_get_storage returns is set there, not here). Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.createStorage',
+    httpMethod: 'POST',
+    inputSchema: {
+      storage_name: z.string().min(1).max(255).describe('Storage name.'),
+      storage_address: z.string().max(500).optional().describe('Storage address.'),
+    },
+    // Poster's own body key is the misspelled storage_adress (one "d"), same typo as
+    // supplier_adress; the parameter is exposed spelled correctly and translated here.
+    buildRequest: (input) => ({
+      body: { storage_name: input.storage_name, storage_adress: input.storage_address },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_update_storage',
+    title: 'Update a storage',
+    description:
+      'Renames a storage or changes its address. Poster takes both fields on every call, so send ' +
+      'the name even when only the address changes -- read the current values with ' +
+      'poster_storage_get_storage first. Stock is untouched: this edits the location record, not ' +
+      'its contents. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.updateStorage',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      storage_id: positiveInt.describe('Storage ID to update.'),
+      storage_name: z.string().min(1).max(255).describe('Storage name.'),
+      storage_address: z.string().max(500).optional().describe('Storage address.'),
+    },
+    buildRequest: (input) => ({
+      body: {
+        storage_id: input.storage_id,
+        storage_name: input.storage_name,
+        storage_adress: input.storage_address,
+      },
+    }),
+  }),
+
+  defineTool({
     name: 'poster_storage_update_write_off',
     title: 'Update a stock write-off',
     description:
@@ -653,7 +836,9 @@ export const storageTools = [
         .min(1)
         .max(200)
         .describe('The complete replacement line list.'),
-      reason_id: positiveInt.optional().describe('Waste reason ID.'),
+      reason_id: positiveInt
+        .optional()
+        .describe('Waste reason ID (see poster_storage_get_waste_reasons).'),
     },
     buildRequest: (input) => ({
       body: {
@@ -680,7 +865,11 @@ export const storageTools = [
       storage_id: positiveInt.describe('Storage the waste leaves.'),
       date: dateYmdHis.describe('Waste date, "YYYY-MM-DD HH:MM:SS".'),
       ingredients: writeOffIngredient.array().min(1).max(200).describe('Lines written off.'),
-      reason_id: positiveInt.optional().describe('Waste reason ID, applied to the whole record.'),
+      reason_id: positiveInt
+        .optional()
+        .describe(
+          'Waste reason ID, applied to the whole record (see poster_storage_get_waste_reasons).',
+        ),
     },
     buildRequest: (input) => ({
       body: {
@@ -710,6 +899,48 @@ export const storageTools = [
       supply_id: positiveInt.describe('Supply ID to delete (see poster_storage_get_supplies).'),
     },
     buildRequest: (input) => ({ body: { supply_id: input.supply_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_delete_manufacture',
+    title: 'Delete a manufacture (production batch)',
+    description:
+      'Permanently deletes a production batch, reversing both halves of what it did: the produced ' +
+      'dishes/prepacks come back out of stock and their tech-card ingredients go back in. Read it ' +
+      'with poster_storage_get_manufacture first; there is no undo. If anything produced by this ' +
+      'batch has since been sold or written off, the reversal puts stock into a state Poster has ' +
+      'already reported on -- not blocked here, and not live-verified. Note the response shape: ' +
+      'Poster returns response=true/false for this method rather than an ID or a success flag, ' +
+      'unlike the other storage deletes. Requires POSTER_ALLOW_WRITE=true and ' +
+      'POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'storage.deleteManufacture',
+    httpMethod: 'POST',
+    inputSchema: {
+      manufacture_id: positiveInt.describe(
+        'Manufacture ID to delete (from poster_storage_get_manufactures).',
+      ),
+    },
+    buildRequest: (input) => ({ body: { manufacture_id: input.manufacture_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_delete_moving',
+    title: 'Delete a stock transfer',
+    description:
+      'Permanently deletes a transfer between storages, returning the stock to the origin storage. ' +
+      'Read it with poster_storage_get_move first; there is no undo. Poster also records a ' +
+      'transfer as a write-off row (type 4 on poster_storage_get_write_offs) -- delete the ' +
+      'transfer here rather than deleting that row with poster_storage_delete_write_off, which ' +
+      'would leave the transfer half-removed. Poster returns only success=1 for this method, no ID. ' +
+      'Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'storage.deleteMoving',
+    httpMethod: 'POST',
+    inputSchema: {
+      moving_id: positiveInt.describe('Transfer ID to delete (moving_id from get_moves).'),
+    },
+    buildRequest: (input) => ({ body: { moving_id: input.moving_id } }),
   }),
 
   defineTool({
