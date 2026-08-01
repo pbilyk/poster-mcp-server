@@ -55,6 +55,7 @@ export function registerTools(
         try {
           const rawResult = await client.call({
             method: def.posterMethod,
+            path: request.path,
             httpMethod: def.httpMethod,
             query: request.query,
             body: request.body,

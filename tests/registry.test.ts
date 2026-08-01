@@ -64,11 +64,57 @@ const deleteTool = defineTool({
   buildRequest: (input) => ({ query: { id: input.id } }),
 });
 
+/** A tool on one of Poster's REST endpoints, whose path is built per call from its input. */
+const restTool = defineTool({
+  name: 'poster_test_rest',
+  title: 'REST tool',
+  description: 'A tool on a REST path with a per-call id segment',
+  kind: 'read',
+  posterMethod: 'storage.getButchery',
+  httpMethod: 'GET',
+  inputSchema: { id: z.number() },
+  buildRequest: (input) => ({ path: `storage/butcheries/${input.id}` }),
+});
+
 function fakeClient(impl: (args: unknown) => Promise<unknown>): PosterClient {
   return { call: vi.fn(impl) } as unknown as PosterClient;
 }
 
 describe('registerTools', () => {
+  // The one seam that could silently drop a path and quietly send the call to the wrong URL:
+  // buildRequest produces it, but only the registry hands it to the client.
+  it('forwards a buildRequest path to the client alongside the logical method name', async () => {
+    const { server, handlers } = fakeServer();
+    const calls: unknown[] = [];
+    const client = fakeClient((args) => {
+      calls.push(args);
+      return Promise.resolve({ id: 3 });
+    });
+
+    registerTools(server, client, baseConfig(), [restTool]);
+    await handlers.get('poster_test_rest')!({ id: 3 });
+
+    expect(calls[0]).toMatchObject({
+      method: 'storage.getButchery',
+      path: 'storage/butcheries/3',
+      httpMethod: 'GET',
+    });
+  });
+
+  it('leaves path undefined for the namespace.verb tools that do not use one', async () => {
+    const { server, handlers } = fakeServer();
+    const calls: unknown[] = [];
+    const client = fakeClient((args) => {
+      calls.push(args);
+      return Promise.resolve({});
+    });
+
+    registerTools(server, client, baseConfig(), [readTool]);
+    await handlers.get('poster_test_read')!({ id: 1 });
+
+    expect((calls[0] as { path?: string }).path).toBeUndefined();
+  });
+
   it('always registers read tools', () => {
     const { server, registerTool } = fakeServer();
     const client = fakeClient(() => Promise.resolve({}));

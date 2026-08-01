@@ -1,0 +1,360 @@
+import { z } from 'zod';
+import { describe, expect, it } from 'vitest';
+import { menuTools } from '../src/tools/menu.js';
+import type { ErasedToolDefinition } from '../src/tools/types.js';
+
+function find(name: string): ErasedToolDefinition {
+  const def = menuTools.find((d) => d.name === name);
+  if (!def) throw new Error(`tool ${name} not found`);
+  return def;
+}
+
+/** The tools this file covers, with the kind that gates their registration behind env flags. */
+const addedTools = {
+  poster_menu_get_category: 'read',
+  poster_menu_update_product: 'write',
+  poster_menu_update_dish: 'write',
+  poster_menu_update_ingredient: 'write',
+  poster_menu_recover_product: 'write',
+  poster_menu_recover_dish: 'write',
+  poster_menu_recover_category: 'write',
+  poster_menu_get_workshops: 'read',
+  poster_menu_get_workshop: 'read',
+  poster_menu_create_workshop: 'write',
+  poster_menu_update_workshop: 'write',
+  poster_menu_remove_workshop: 'delete',
+  poster_menu_get_categories_ingredients: 'read',
+  poster_menu_get_category_ingredients: 'read',
+  poster_menu_create_category_ingredients: 'write',
+  poster_menu_update_category_ingredients: 'write',
+  poster_menu_remove_category_ingredients: 'delete',
+} as const;
+
+describe('menu tool registry hygiene', () => {
+  it('gives every added tool the kind that gates its env flag, and matching annotations', () => {
+    for (const [name, kind] of Object.entries(addedTools)) {
+      const tool = find(name);
+      expect(`${name}:${tool.kind}`).toBe(`${name}:${kind}`);
+      expect(tool.annotations.readOnlyHint).toBe(kind === 'read');
+      expect(tool.annotations.destructiveHint).toBe(kind === 'delete');
+      expect(tool.httpMethod).toBe(kind === 'read' ? 'GET' : 'POST');
+    }
+  });
+
+  it('keeps every menu tool name unique', () => {
+    const names = menuTools.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+});
+
+describe('menu read gaps', () => {
+  it('reads one category, mapping id_1c onto Poster\'s "1c" query param', () => {
+    const tool = find('poster_menu_get_category');
+    expect(tool.posterMethod).toBe('menu.getCategory');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+
+    expect(tool.buildRequest(schema.parse({ category_id: 30 })).query).toEqual({
+      category_id: 30,
+      '1c': undefined,
+    });
+    expect(tool.buildRequest(schema.parse({ category_id: 30, id_1c: true })).query).toEqual({
+      category_id: 30,
+      '1c': true,
+    });
+  });
+
+  it('lists workshops with no parameters and reads one by workshop_id', () => {
+    const list = find('poster_menu_get_workshops');
+    expect(list.posterMethod).toBe('menu.getWorkshops');
+    expect(list.buildRequest(z.object(list.inputSchema).parse({}))).toEqual({});
+
+    const one = find('poster_menu_get_workshop');
+    expect(one.posterMethod).toBe('menu.getWorkshop');
+    const schema = z.object(one.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(one.buildRequest(schema.parse({ workshop_id: 2 })).query).toEqual({ workshop_id: 2 });
+  });
+
+  it('lists and reads ingredient categories, both accepting the 1c flag', () => {
+    const list = find('poster_menu_get_categories_ingredients');
+    expect(list.posterMethod).toBe('menu.getCategoriesIngredients');
+    expect(list.buildRequest(z.object(list.inputSchema).parse({ id_1c: true })).query).toEqual({
+      '1c': true,
+    });
+
+    const one = find('poster_menu_get_category_ingredients');
+    expect(one.posterMethod).toBe('menu.getCategoryIngredients');
+    const schema = z.object(one.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(one.buildRequest(schema.parse({ category_id: 3 })).query).toEqual({
+      category_id: 3,
+      '1c': undefined,
+    });
+  });
+});
+
+describe('poster_menu_update_product', () => {
+  const tool = find('poster_menu_update_product');
+  const schema = z.object(tool.inputSchema);
+
+  it('sends product_id as `id` and the identity fields Poster demands', () => {
+    expect(tool.posterMethod).toBe('menu.updateProduct');
+    expect(tool.annotations.idempotentHint).toBe(true);
+    // Poster rejects an update missing the identity fields, so the schema must too.
+    expect(() => schema.parse({ product_id: 142, product_name: 'Bread' })).toThrow();
+
+    const parsed = schema.parse({
+      product_id: 142,
+      product_name: 'Bread',
+      menu_category_id: 0,
+      different_spots_prices: 1,
+      workshop: 1,
+      weight_flag: 0,
+      color: 'blue',
+      barcode: '4820098749621',
+      price: { '1': 3100, '2': 3200 },
+      visible: 1,
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      id: 142,
+      product_name: 'Bread',
+      menu_category_id: 0,
+      different_spots_prices: 1,
+      workshop: 1,
+      weight_flag: 0,
+      color: 'blue',
+      barcode: '4820098749621',
+      price: { '1': 3100, '2': 3200 },
+      visible: 1,
+      modifications: 0,
+      product_code: undefined,
+    });
+  });
+
+  // The tool cannot build Poster's indexed modifier body, so it pins modifications to 0 rather
+  // than letting a caller believe modifiers survived the update.
+  it('never lets a caller set modifications, and never forwards product_id verbatim', () => {
+    const parsed = schema.parse({
+      product_id: 142,
+      product_name: 'Bread',
+      menu_category_id: 0,
+      different_spots_prices: 0,
+      modifications: 1,
+    });
+    const body = tool.buildRequest(parsed).body as Record<string, unknown>;
+    expect(body.modifications).toBe(0);
+    expect(body).not.toHaveProperty('product_id');
+    expect(tool.description).toContain('modifications: 0');
+  });
+
+  it('accepts a scalar price and rejects a non-numeric spot key', () => {
+    const base = {
+      product_id: 142,
+      product_name: 'Bread',
+      menu_category_id: 0,
+      different_spots_prices: 0,
+    };
+    expect(schema.parse({ ...base, price: 3100 }).price).toBe(3100);
+    expect(() => schema.parse({ ...base, price: { main: 3100 } })).toThrow();
+    expect(() => schema.parse({ ...base, visible: 2 })).toThrow();
+  });
+});
+
+describe('poster_menu_update_dish', () => {
+  const tool = find('poster_menu_update_dish');
+  const schema = z.object(tool.inputSchema);
+  const identity = {
+    product_id: 171,
+    product_name: 'Veal burger',
+    menu_category_id: 10,
+    workshop: 2,
+    weight_flag: 0,
+    different_spots_prices: 1,
+    product_color: 'red',
+    nodiscount: 0,
+  };
+
+  it('sends product_id as dish_id and maps the tech card onto `ingredient`', () => {
+    expect(tool.posterMethod).toBe('menu.updateDish');
+    const parsed = schema.parse({
+      ...identity,
+      barcode: '159687',
+      price: { '1': 55, '2': 57 },
+      visible: { '1': 1, '2': 0 },
+      ingredients: [{ ingredient_id: 815, type: 1, brutto: 3, netto: 6, lock: 1, clear: 1 }],
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      dish_id: 171,
+      product_name: 'Veal burger',
+      menu_category_id: 10,
+      workshop: 2,
+      weight_flag: 0,
+      different_spots_prices: 1,
+      product_color: 'red',
+      nodiscount: 0,
+      barcode: '159687',
+      price: { '1': 55, '2': 57 },
+      visible: { '1': 1, '2': 0 },
+      ingredient: [{ id: 815, type: 1, brutto: 3, netto: 6, lock: 1, clear: 1 }],
+    });
+  });
+
+  // menu.updateDish takes the submitted fields as the dish's new full state, so an omitted tech
+  // card risks clearing the recipe -- the schema must not let one through.
+  it('requires the full tech card, rejecting an update that omits it', () => {
+    expect(() => schema.parse(identity)).toThrow();
+    expect(() => schema.parse({ ...identity, ingredients: [] })).toThrow();
+    expect(tool.description).toContain('poster_menu_update_dish_ingredients');
+  });
+
+  it('rejects a tech-card element type outside the 1/2 tech-card enum', () => {
+    expect(() =>
+      schema.parse({
+        ...identity,
+        ingredients: [{ ingredient_id: 815, type: 3, brutto: 3, netto: 6 }],
+      }),
+    ).toThrow();
+  });
+});
+
+describe('poster_menu_update_ingredient', () => {
+  const tool = find('poster_menu_update_ingredient');
+  const schema = z.object(tool.inputSchema);
+
+  it('sends ingredient_id as `id` with every other field optional', () => {
+    expect(tool.posterMethod).toBe('menu.updateIngredient');
+    expect(() => schema.parse({ ingredient_name: 'Lemon' })).toThrow();
+
+    const parsed = schema.parse({
+      ingredient_id: 811,
+      ingredient_name: 'Lemon',
+      category_id: 4,
+      type: 'p',
+      weight_ingredient: 150,
+    });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      id: 811,
+      ingredient_name: 'Lemon',
+      category_id: 4,
+      type: 'p',
+      weight_ingredient: 150,
+    });
+  });
+
+  it('rejects an unknown unit and an out-of-range loss rate', () => {
+    expect(() => schema.parse({ ingredient_id: 811, type: 'oz' })).toThrow();
+    expect(() => schema.parse({ ingredient_id: 811, loss_fry: 101 })).toThrow();
+  });
+});
+
+describe('menu recover tools', () => {
+  it('recovers a product and a dish, both requiring a destination category', () => {
+    for (const [name, method] of [
+      ['poster_menu_recover_product', 'menu.recoverProduct'],
+      ['poster_menu_recover_dish', 'menu.recoverDish'],
+    ] as const) {
+      const tool = find(name);
+      expect(tool.posterMethod).toBe(method);
+      const schema = z.object(tool.inputSchema);
+      expect(() => schema.parse({ product_id: 48 })).toThrow();
+
+      const parsed = schema.parse({
+        product_id: 48,
+        menu_category_id: 10,
+        workshop: 3,
+        tax_id: 1,
+      });
+      expect(tool.buildRequest(parsed).body).toEqual({
+        product_id: 48,
+        menu_category_id: 10,
+        workshop: 3,
+        tax_id: 1,
+      });
+    }
+  });
+
+  it('recovers a category by category_id with an optional parent', () => {
+    const tool = find('poster_menu_recover_category');
+    expect(tool.posterMethod).toBe('menu.recoverCategory');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+
+    expect(tool.buildRequest(schema.parse({ category_id: 48 })).body).toEqual({ category_id: 48 });
+    expect(
+      tool.buildRequest(schema.parse({ category_id: 48, parent_category_id: 10 })).body,
+    ).toEqual({ category_id: 48, parent_category_id: 10 });
+  });
+});
+
+describe('workshop write tools', () => {
+  it('creates a workshop from a name alone', () => {
+    const tool = find('poster_menu_create_workshop');
+    expect(tool.posterMethod).toBe('menu.createWorkshop');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(() => schema.parse({ workshop_name: '' })).toThrow();
+    expect(tool.buildRequest(schema.parse({ workshop_name: 'Grill' })).body).toEqual({
+      workshop_name: 'Grill',
+    });
+  });
+
+  // Poster's own example mislabels the field `product_name`; its parameter table says
+  // workshop_name, and sending the example's key would silently rename nothing.
+  it("renames a workshop with workshop_name, not the docs example's product_name", () => {
+    const tool = find('poster_menu_update_workshop');
+    expect(tool.posterMethod).toBe('menu.updateWorkshop');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ workshop_id: 5 })).toThrow();
+
+    const body = tool.buildRequest(schema.parse({ workshop_id: 5, workshop_name: 'Sushi' })).body;
+    expect(body).toEqual({ workshop_id: 5, workshop_name: 'Sushi' });
+    expect(body).not.toHaveProperty('product_name');
+  });
+
+  it('removes a workshop as a delete-kind tool', () => {
+    const tool = find('poster_menu_remove_workshop');
+    expect(tool.posterMethod).toBe('menu.removeWorkshop');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(tool.buildRequest(schema.parse({ workshop_id: 2 })).body).toEqual({ workshop_id: 2 });
+  });
+});
+
+describe('ingredient category write tools', () => {
+  it('creates and renames an ingredient category', () => {
+    const create = find('poster_menu_create_category_ingredients');
+    expect(create.posterMethod).toBe('menu.createCategoryIngredients');
+    expect(() => z.object(create.inputSchema).parse({})).toThrow();
+    expect(
+      create.buildRequest(z.object(create.inputSchema).parse({ category_name: 'Vegetables' })).body,
+    ).toEqual({ category_name: 'Vegetables' });
+
+    const update = find('poster_menu_update_category_ingredients');
+    expect(update.posterMethod).toBe('menu.updateCategoryIngredients');
+    const schema = z.object(update.inputSchema);
+    expect(() => schema.parse({ category_name: 'Fruit' })).toThrow();
+    expect(
+      update.buildRequest(schema.parse({ category_id: 2, category_name: 'Fruit' })).body,
+    ).toEqual({ category_id: 2, category_name: 'Fruit' });
+  });
+
+  // with_ingredients: 1 deletes every ingredient in the category, so it must never be defaulted
+  // on by this tool -- an omitted flag has to reach Poster as omitted, not as 1.
+  it('removes a category, leaving with_ingredients off unless asked for', () => {
+    const tool = find('poster_menu_remove_category_ingredients');
+    expect(tool.posterMethod).toBe('menu.removeCategoryIngredients');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+
+    expect(tool.buildRequest(schema.parse({ category_id: 2 })).body).toEqual({
+      category_id: 2,
+      with_ingredients: undefined,
+    });
+    expect(tool.buildRequest(schema.parse({ category_id: 2, with_ingredients: 1 })).body).toEqual({
+      category_id: 2,
+      with_ingredients: 1,
+    });
+    expect(() => schema.parse({ category_id: 2, with_ingredients: 2 })).toThrow();
+  });
+});

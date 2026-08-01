@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { positiveInt } from '../schemas/common.js';
+import { positiveInt, spotIdKey, zeroOrOne } from '../schemas/common.js';
 import { TECH_CARD_ELEMENT_TYPE, entityTypeSchema } from '../schemas/posterEnums.js';
 import { defineTool } from './types.js';
 
@@ -86,6 +86,28 @@ const categoryHidden = z
   .union([z.literal(0), z.literal(1)])
   .describe('Whether the category is hidden on the POS: 0 = visible, 1 = hidden.');
 
+/** Shared by poster_menu_recover_product and poster_menu_recover_dish -- identical shape, only wording differs. */
+function recoverIntoCategorySchema(kind: 'product' | 'dish') {
+  return {
+    product_id: positiveInt.describe(
+      kind === 'dish'
+        ? 'Dish ID to recover (Poster names this product_id here).'
+        : 'Product ID to recover.',
+    ),
+    menu_category_id: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .describe(
+        `Category to restore the ${kind} into; 0 = Home Screen. Required. (Poster's parameter ` +
+          'table calls this "menu_category", but both of its request examples send ' +
+          'menu_category_id, which is what this tool sends.)',
+      ),
+    workshop: positiveInt.optional().describe(`Station (workshop) ID to restore the ${kind} to.`),
+    tax_id: positiveInt.optional().describe('Tax group ID (see poster_finance_get_taxes).'),
+  };
+}
+
 export const menuTools = [
   defineTool({
     name: 'poster_menu_get_categories',
@@ -102,6 +124,31 @@ export const menuTools = [
         .describe('Filter by fiscal status: 0 = non-fiscal, 1 = fiscal. Omit for all categories.'),
     },
     buildRequest: (input) => ({ query: { fiscal: input.fiscal } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_category',
+    title: 'Get a menu category',
+    description:
+      'Retrieves one product category by ID: category_name, parent_category, category_color, ' +
+      'category_hidden, fiscal, nodiscount, tax_id, sort_order, the nested-set left/right/level ' +
+      'fields, a per-spot `visible` array ({spot_id, visible}), and category_tag -- a ' +
+      'machine-learned guess at what the category holds (e.g. "coffee", "alcohol"), which is often ' +
+      'null and is not an authoritative label. Use poster_menu_get_categories to find the ' +
+      'category_id; that list endpoint is the cheaper choice when scanning several categories.',
+    kind: 'read',
+    posterMethod: 'menu.getCategory',
+    httpMethod: 'GET',
+    inputSchema: {
+      category_id: positiveInt.describe('Category ID (see poster_menu_get_categories).'),
+      id_1c: z
+        .boolean()
+        .optional()
+        .describe("Also return the category's 1C accounting ID. Sent to Poster as the `1c` param."),
+    },
+    buildRequest: (input) => ({
+      query: { category_id: input.category_id, '1c': input.id_1c },
+    }),
   }),
 
   defineTool({
@@ -207,6 +254,36 @@ export const menuTools = [
   }),
 
   defineTool({
+    name: 'poster_menu_recover_category',
+    title: 'Recover a removed menu category',
+    description:
+      'Restores a category previously removed with poster_menu_remove_category, returning true on ' +
+      'success. Poster gives no endpoint that lists removed categories, so the category_id has to ' +
+      'come from whatever recorded the removal -- poster_menu_get_categories will not show it. ' +
+      'parent_category_id decides where the category lands in the tree; omit it to let Poster ' +
+      'decide. Recovering the category does not recover the products that were inside it -- use ' +
+      'poster_menu_recover_product / poster_menu_recover_dish for those. Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.recoverCategory',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      category_id: positiveInt.describe(
+        'Category ID to recover. Poster\'s own parameter table calls this "category", but both of ' +
+          'its request examples send category_id, which is what this tool sends.',
+      ),
+      parent_category_id: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('Parent category ID to restore it under; 0 puts it at the top level.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
     name: 'poster_menu_create_product',
     title: 'Create a menu product (no tech card)',
     description:
@@ -274,6 +351,111 @@ export const menuTools = [
     inputSchema: {
       product_id: positiveInt.describe('Product ID to remove.'),
     },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_product',
+    title: 'Update a menu product (no tech card)',
+    description:
+      'Updates a simple product -- name, category, station, color, barcode, SKU, price, and ' +
+      'per-location visibility. For dishes (tech-card items) use poster_menu_update_dish instead; ' +
+      'this endpoint is for bought-and-resold products only. price is in minor currency units ' +
+      '(e.g. cents). Call poster_menu_get_product first and pass every field back unchanged unless ' +
+      'a change is intended: Poster update endpoints treat the submitted fields as the new full ' +
+      'state, not a patch. THIS TOOL SENDS modifications: 0 UNCONDITIONALLY -- running it against ' +
+      'a product that has modifiers (poster_menu_get_product returns a non-empty modifications ' +
+      "array) is expected to strip them, because per-modifier bodies use Poster's indexed-key " +
+      'encoding (modificator_id[0], price[0][1]) that this tool does not build. Edit ' +
+      'modifier-bearing products in the Poster admin instead. Returns the updated product ID. ' +
+      'Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.updateProduct',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      product_id: positiveInt.describe(
+        'Product ID to update (see poster_menu_get_products). Sent to Poster as `id`.',
+      ),
+      product_name: z
+        .string()
+        .min(1)
+        .max(255)
+        .describe(
+          "The product's product_name from poster_menu_get_product. Pass it through unchanged " +
+            'unless the intent is to rename.',
+        ),
+      menu_category_id: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .describe(
+          "The product's menu_category_id from poster_menu_get_product; 0 = Home Screen. Pass it " +
+            'through unchanged unless the intent is to move the product.',
+        ),
+      different_spots_prices: zeroOrOne.describe(
+        "The product's different_spots_prices from poster_menu_get_product: 0 = one price " +
+          'everywhere, 1 = per-location prices. It decides whether price/visible are read as a ' +
+          'single value or as a per-spot map, so pass it through unchanged unless switching modes.',
+      ),
+      workshop: positiveInt
+        .optional()
+        .describe(
+          "The product's station (workshop) ID from poster_menu_get_product. Mandatory on " +
+            'cafe-type accounts; omit only on store-type accounts, which have no stations.',
+        ),
+      weight_flag: zeroOrOne
+        .optional()
+        .describe('0 = sold by piece, 1 = sold by weight. Pass the current value through.'),
+      color: categoryColor
+        .optional()
+        .describe('Product card color. Note poster_menu_get_product returns it as `color` too.'),
+      barcode: z
+        .string()
+        .max(32)
+        .optional()
+        .describe('Barcode (13 digits recommended for piece-sold, 7 for weight-sold).'),
+      product_code: z.string().max(32).optional().describe('SKU. Store-type accounts only.'),
+      price: z
+        .union([
+          z.coerce.number().int().nonnegative(),
+          z.record(spotIdKey, z.coerce.number().int().nonnegative()),
+        ])
+        .optional()
+        .describe(
+          'Selling price in minor currency units (e.g. cents). A single number when ' +
+            'different_spots_prices is 0, or an object keyed by spot_id (e.g. {"1": 3100, ' +
+            '"2": 3200}) when it is 1 -- Poster encodes the latter as price[spot_id].',
+        ),
+      visible: z
+        .union([zeroOrOne, z.record(spotIdKey, zeroOrOne)])
+        .optional()
+        .describe(
+          'Visibility on the register: 0 = hidden, 1 = visible. Per Poster, the per-spot map form ' +
+            '(e.g. {"1": 1, "2": 0}) applies only when different_spots_prices is 1.',
+        ),
+    },
+    buildRequest: (input) => {
+      const { product_id, ...rest } = input;
+      return { body: { id: product_id, ...rest, modifications: 0 } };
+    },
+  }),
+
+  defineTool({
+    name: 'poster_menu_recover_product',
+    title: 'Recover a removed menu product',
+    description:
+      'Restores a product previously removed with poster_menu_remove_product, returning true on ' +
+      'success. Poster gives no endpoint that lists removed products, so the product_id has to ' +
+      'come from whatever recorded the removal -- poster_menu_get_products will not show it. ' +
+      'menu_category_id is required because the product may have been removed along with its ' +
+      'category: pick a category that currently exists (poster_menu_get_categories). For dishes ' +
+      '(tech-card items) use poster_menu_recover_dish instead. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.recoverProduct',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: recoverIntoCategorySchema('product'),
     buildRequest: (input) => ({ body: input }),
   }),
 
@@ -367,6 +549,135 @@ export const menuTools = [
   }),
 
   defineTool({
+    name: 'poster_menu_update_dish',
+    title: "Update a dish's properties (name, category, price, visibility)",
+    description:
+      "Updates a dish's own properties -- name, category, station, color, barcode, discount " +
+      'eligibility, per-location price and visibility. Its sibling ' +
+      'poster_menu_update_dish_ingredients calls the same Poster method but exists to retitle the ' +
+      'tech card while holding every other field steady; use this one when a property is what ' +
+      'changes, and that one when the recipe is. The ingredient list is required here for the same ' +
+      "reason: menu.updateDish takes the submitted fields as the dish's new full state, so an " +
+      'omitted tech card risks being cleared. Call poster_menu_get_product first, pass its current ' +
+      'ingredients back verbatim, and change only the properties you mean to. Poster documents ' +
+      'every one of the identity fields as optional, but its API rejects the call without them ' +
+      '(established by live testing on this endpoint). The price unit is documented ' +
+      'inconsistently by Poster (its example looks like major units, while its own product ' +
+      'endpoints use minor units) and is not live-verified here -- change one dish and check the ' +
+      'admin UI before bulk use. Modifier groups are not supported by this tool and are left out ' +
+      'of the body entirely. Returns the updated dish ID; call poster_menu_get_product afterward ' +
+      'to confirm the recalculated cost. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.updateDish',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      product_id: positiveInt.describe(
+        'Dish ID to update (see poster_menu_get_products with type="dishes"). Sent to Poster as ' +
+          'dish_id -- the read side calls it product_id.',
+      ),
+      product_name: z
+        .string()
+        .min(1)
+        .max(255)
+        .describe(
+          "The dish's product_name from poster_menu_get_product. Pass it through unchanged unless " +
+            'the intent is to rename.',
+        ),
+      menu_category_id: positiveInt.describe(
+        "The dish's menu_category_id from poster_menu_get_product. Pass it through unchanged " +
+          'unless the intent is to move the dish.',
+      ),
+      workshop: positiveInt.describe(
+        "The dish's workshop (station) ID from poster_menu_get_product.",
+      ),
+      weight_flag: zeroOrOne.describe(
+        '0 = sold by piece, 1 = sold by weight. A dish containing a piece-sold ingredient cannot ' +
+          'be sold by weight.',
+      ),
+      different_spots_prices: zeroOrOne.describe(
+        "The dish's different_spots_prices from poster_menu_get_product: 0 = one price " +
+          'everywhere, 1 = per-location prices.',
+      ),
+      product_color: z
+        .string()
+        .min(1)
+        .describe(
+          "The dish's color from poster_menu_get_product (named `color` on the read side, " +
+            '`product_color` here).',
+        ),
+      nodiscount: zeroOrOne.describe(
+        "The dish's nodiscount from poster_menu_get_product: 0 = discounts can apply, 1 = they " +
+          'cannot.',
+      ),
+      barcode: z.string().max(32).optional().describe('Dish barcode.'),
+      price: z
+        .union([
+          z.coerce.number().nonnegative(),
+          z.record(spotIdKey, z.coerce.number().nonnegative()),
+        ])
+        .optional()
+        .describe(
+          'Selling price. A single number is applied to every location; an object keyed by ' +
+            'spot_id (e.g. {"1": 5500, "2": 5700}) sets them per location. Unit is unverified -- ' +
+            "see this tool's description.",
+        ),
+      visible: z
+        .union([zeroOrOne, z.record(spotIdKey, zeroOrOne)])
+        .optional()
+        .describe(
+          'Visibility on the register: 0 = hidden, 1 = visible. A single value applies to every ' +
+            'location; an object keyed by spot_id sets them per location.',
+        ),
+      ingredients: techCardIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe(
+          "The dish's complete current tech card from poster_menu_get_product, passed back " +
+            'verbatim unless the recipe is what is changing.',
+        ),
+    },
+    buildRequest: (input) => {
+      const { product_id, ingredients, ...rest } = input;
+      return {
+        body: {
+          dish_id: product_id,
+          ...rest,
+          ingredient: ingredients.map((i) => ({
+            id: i.ingredient_id,
+            type: i.type,
+            brutto: i.brutto,
+            netto: i.netto,
+            lock: i.lock,
+            clear: i.clear,
+          })),
+        },
+      };
+    },
+  }),
+
+  defineTool({
+    name: 'poster_menu_recover_dish',
+    title: 'Recover a removed dish',
+    description:
+      'Restores a dish previously removed with poster_menu_remove_dish, returning true on success. ' +
+      'Poster gives no endpoint that lists removed dishes, so the product_id has to come from ' +
+      'whatever recorded the removal -- poster_menu_get_products will not show it. ' +
+      'menu_category_id is required because the dish may have been removed along with its ' +
+      'category: pick a category that currently exists (poster_menu_get_categories). Whether the ' +
+      "dish's tech card comes back with it is not documented by Poster -- check with " +
+      'poster_menu_get_product afterward. For simple products use poster_menu_recover_product. ' +
+      'Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.recoverDish',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: recoverIntoCategorySchema('dish'),
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
     name: 'poster_menu_create_ingredient',
     title: 'Create an ingredient',
     description:
@@ -402,6 +713,63 @@ export const menuTools = [
         .describe('Allow piece-sold ingredient to be wasted fractionally: 0 = no, 1 = yes.'),
     },
     buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_ingredient',
+    title: 'Update an ingredient',
+    description:
+      'Updates an ingredient in the master list -- name, category, unit, barcode, per-piece ' +
+      'weight, prep-loss rates, fractional-waste flag. Returns the updated ingredient ID. ' +
+      "Poster's own example sends only a subset of fields, which reads like a patch, but its docs " +
+      'never state whether omitted fields are left alone or reset, and this is not live-verified ' +
+      '-- call poster_menu_get_ingredient first and pass back anything that must survive. Changing ' +
+      '`type` (the unit) is refused by Poster once the ingredient has been supplied into storage, ' +
+      'and loss rates recalculate the cost of every tech card using this ingredient, so check ' +
+      'poster_menu_get_product afterward on an affected dish. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.updateIngredient',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      ingredient_id: positiveInt.describe(
+        'Ingredient ID to update (see poster_menu_get_ingredients). Sent to Poster as `id`.',
+      ),
+      ingredient_name: z.string().min(1).max(255).optional().describe('New ingredient name.'),
+      category_id: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe(
+          'Ingredient category ID (see poster_menu_get_categories_ingredients); 0 = uncategorized.',
+        ),
+      type: z
+        .enum(['kg', 'p', 'l'])
+        .optional()
+        .describe(
+          'Unit: kg = kilograms, p = pieces, l = liters. Poster refuses a unit change once the ' +
+            'ingredient has been supplied into storage.',
+        ),
+      ingredient_barcode: z.string().max(64).optional().describe('Barcode.'),
+      weight_ingredient: z.coerce
+        .number()
+        .positive()
+        .optional()
+        .describe('Weight per piece, for piece-sold ingredients.'),
+      loss_clear: z.coerce.number().min(0).max(100).optional().describe('Loss % at cleaning.'),
+      loss_cook: z.coerce.number().min(0).max(100).optional().describe('Loss % at boiling.'),
+      loss_fry: z.coerce.number().min(0).max(100).optional().describe('Loss % at frying.'),
+      loss_stew: z.coerce.number().min(0).max(100).optional().describe('Loss % at stewing.'),
+      loss_bake: z.coerce.number().min(0).max(100).optional().describe('Loss % at baking.'),
+      partial_write_off: zeroOrOne
+        .optional()
+        .describe('Allow piece-sold ingredient to be wasted fractionally: 0 = no, 1 = yes.'),
+    },
+    buildRequest: (input) => {
+      const { ingredient_id, ...rest } = input;
+      return { body: { id: ingredient_id, ...rest } };
+    },
   }),
 
   defineTool({
@@ -693,5 +1061,203 @@ export const menuTools = [
         })),
       },
     }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_workshops',
+    title: 'List stations (workshops)',
+    description:
+      'Lists every station (workshop) on the account: workshop_id, workshop_name, and a `delete` ' +
+      'flag ("0" = active, "1" = removed, returned unfiltered). This is where the `workshop` ID ' +
+      'that poster_menu_create_product, poster_menu_create_dish, poster_menu_update_product and ' +
+      'poster_menu_update_dish require comes from -- resolve it here rather than guessing, and ' +
+      'skip entries with delete="1".',
+    kind: 'read',
+    posterMethod: 'menu.getWorkshops',
+    httpMethod: 'GET',
+    inputSchema: {},
+    buildRequest: () => ({}),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_workshop',
+    title: 'Get a station (workshop)',
+    description:
+      'Retrieves one station (workshop) by ID: workshop_id, workshop_name, and a `delete` flag ' +
+      '("0" = active, "1" = removed). poster_menu_get_workshops is the cheaper choice when ' +
+      'scanning; use this to confirm a single known ID still exists before assigning products to ' +
+      'it.',
+    kind: 'read',
+    posterMethod: 'menu.getWorkshop',
+    httpMethod: 'GET',
+    inputSchema: {
+      workshop_id: positiveInt.describe('Station ID (see poster_menu_get_workshops).'),
+    },
+    buildRequest: (input) => ({ query: { workshop_id: input.workshop_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_create_workshop',
+    title: 'Create a station (workshop)',
+    description:
+      'Creates a station (workshop) -- the kitchen/bar destination a product or dish is routed to ' +
+      'on the POS. Returns the new workshop ID, usable straight away as the `workshop` field of ' +
+      'poster_menu_create_product and poster_menu_create_dish. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.createWorkshop',
+    httpMethod: 'POST',
+    inputSchema: {
+      workshop_name: z.string().min(1).max(255).describe('Station name, e.g. "Bar".'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_workshop',
+    title: 'Rename a station (workshop)',
+    description:
+      'Renames a station (workshop); the name is the only property Poster exposes here. Returns ' +
+      "the updated workshop ID. (Poster's own request example mislabels the field as " +
+      '`product_name`; its parameter table says workshop_name, which is what this tool sends.) ' +
+      'Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.updateWorkshop',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      workshop_id: positiveInt.describe('Station ID to rename (see poster_menu_get_workshops).'),
+      workshop_name: z.string().min(1).max(255).describe('New station name.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_workshop',
+    title: 'Remove a station (workshop)',
+    description:
+      'Removes a station (workshop), returning true on success. Check first which products and ' +
+      "dishes route to it (poster_menu_get_products exposes each item's `workshop`): Poster does " +
+      'not document what happens to items still pointing at a removed station, and there is no ' +
+      'recoverWorkshop endpoint. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removeWorkshop',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      workshop_id: positiveInt.describe('Station ID to remove (see poster_menu_get_workshops).'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_categories_ingredients',
+    title: 'List ingredient categories',
+    description:
+      'Lists the ingredient categories -- the storeroom grouping used by ingredients, which is a ' +
+      'separate tree from the menu categories that poster_menu_get_categories returns. Each entry ' +
+      "has category_id and the category name (Poster's response example labels that field `name` " +
+      'while its parameter table calls it category_name, so read whichever is present). This is ' +
+      'where the category_id for poster_menu_create_ingredient and poster_menu_update_ingredient ' +
+      'comes from.',
+    kind: 'read',
+    posterMethod: 'menu.getCategoriesIngredients',
+    httpMethod: 'GET',
+    inputSchema: {
+      id_1c: z
+        .boolean()
+        .optional()
+        .describe(
+          "Also return each category's 1C accounting ID. Sent to Poster as the `1c` param.",
+        ),
+    },
+    buildRequest: (input) => ({ query: { '1c': input.id_1c } }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_get_category_ingredients',
+    title: 'Get an ingredient category',
+    description:
+      'Retrieves one ingredient category by ID: category_id and its name (labelled `name` in ' +
+      "Poster's response example, category_name in its parameter table). Ingredient categories are " +
+      'a separate tree from menu categories -- for those use poster_menu_get_category. ' +
+      'poster_menu_get_categories_ingredients is the cheaper choice when scanning.',
+    kind: 'read',
+    posterMethod: 'menu.getCategoryIngredients',
+    httpMethod: 'GET',
+    inputSchema: {
+      category_id: positiveInt.describe(
+        'Ingredient category ID (see poster_menu_get_categories_ingredients).',
+      ),
+      id_1c: z
+        .boolean()
+        .optional()
+        .describe("Also return the category's 1C accounting ID. Sent to Poster as the `1c` param."),
+    },
+    buildRequest: (input) => ({
+      query: { category_id: input.category_id, '1c': input.id_1c },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_create_category_ingredients',
+    title: 'Create an ingredient category',
+    description:
+      'Creates an ingredient category (the storeroom grouping, not a menu category -- for those ' +
+      'use poster_menu_create_category). Returns the new category ID, usable as the category_id ' +
+      'of poster_menu_create_ingredient. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.createCategoryIngredients',
+    httpMethod: 'POST',
+    inputSchema: {
+      category_name: z.string().min(1).max(255).describe('Ingredient category name.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_category_ingredients',
+    title: 'Rename an ingredient category',
+    description:
+      'Renames an ingredient category; the name is the only property Poster exposes here. Returns ' +
+      'the updated category ID. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'menu.updateCategoryIngredients',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      category_id: positiveInt.describe(
+        'Ingredient category ID to rename (see poster_menu_get_categories_ingredients).',
+      ),
+      category_name: z.string().min(1).max(255).describe('New ingredient category name.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_category_ingredients',
+    title: 'Remove an ingredient category',
+    description:
+      'Removes an ingredient category. with_ingredients decides the blast radius: 0 (the default) ' +
+      'removes only the category, 1 ALSO REMOVES EVERY INGREDIENT IN IT -- which can break the ' +
+      'tech cards of every dish and prepack using them (poster_menu_get_product, ' +
+      'poster_menu_get_prepack). List the members with poster_menu_get_ingredients before passing ' +
+      '1, and there is no recover endpoint for either. Responds with a `success` message string ' +
+      'rather than an ID. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removeCategoryIngredients',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      category_id: positiveInt.describe(
+        'Ingredient category ID to remove (see poster_menu_get_categories_ingredients).',
+      ),
+      with_ingredients: zeroOrOne
+        .optional()
+        .describe(
+          'Also delete the ingredients inside the category: 0 = no (default, category only), ' +
+            '1 = yes, delete every ingredient in it too.',
+        ),
+    },
+    buildRequest: (input) => ({ body: input }),
   }),
 ];

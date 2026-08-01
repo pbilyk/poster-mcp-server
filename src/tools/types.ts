@@ -9,6 +9,15 @@ export type ShapeOutput<Shape extends ZodRawShape> = z.objectOutputType<Shape, z
 export interface PosterRequest {
   query?: Record<string, QueryValue>;
   body?: unknown;
+  /**
+   * REST path relative to Poster's API base, for the newer endpoints that are not `namespace.verb`
+   * (`storage/butcheries/3`, `orders`). Set it when the endpoint needs a segment derived from
+   * input -- a record id -- that a static `posterMethod` cannot carry. It overrides `posterMethod`
+   * in the URL; `posterMethod` stays the logical name used in logs and the audit trail. The client
+   * re-validates every segment before the request goes out, so a path built wrongly here cannot
+   * escape Poster's API base.
+   */
+  path?: string;
 }
 
 export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {

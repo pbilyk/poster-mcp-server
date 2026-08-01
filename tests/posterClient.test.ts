@@ -151,6 +151,103 @@ describe('PosterClient', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('builds a REST path under /api/ when `path` is given, overriding the method name', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ response: { data: [] } }));
+    const client = new PosterClient(baseConfig());
+
+    await client.call({
+      method: 'storage.getButcheries',
+      path: 'storage/butcheries',
+      httpMethod: 'GET',
+      query: { perPage: 50 },
+    });
+
+    const [calledUrl] = fetchMock.mock.calls[0] as [URL, RequestInit];
+    expect(calledUrl.toString()).toBe(
+      'https://joinposter.com/api/storage/butcheries?token=861052%3A02391570ff9af128e93c5a771055ba88&perPage=50',
+    );
+  });
+
+  it('accepts a per-call id segment and the PUT/DELETE verbs those endpoints use', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ response: true }));
+    const client = new PosterClient(baseConfig());
+
+    await client.call({
+      method: 'storage.deleteButchery',
+      path: 'storage/butcheries/3',
+      httpMethod: 'DELETE',
+    });
+
+    const [calledUrl, init] = fetchMock.mock.calls[0] as [URL, RequestInit];
+    expect(calledUrl.pathname).toBe('/api/storage/butcheries/3');
+    expect(init.method).toBe('DELETE');
+  });
+
+  // The path is what decides where the request goes, so it is a trust boundary, not a formatting
+  // rule: every one of these would redirect the call off Poster's API (or off /api/) if the
+  // segment allowlist let it through. None may reach the network.
+  it.each([
+    ['empty path', ''],
+    ['bare traversal', '..'],
+    ['single dot', '.'],
+    ['relative traversal', '../admin'],
+    ['traversal mid-path', 'storage/../../admin'],
+    ['traversal in the id segment', 'storage/butcheries/../../../admin'],
+    ['absolute path', '/etc/passwd'],
+    ['leading slash on a real path', '/storage/butcheries'],
+    ['protocol-relative host', '//evil.com/api'],
+    ['protocol-relative with credentials', '//user:pass@evil.com/'],
+    ['absolute https URL', 'https://evil.com/api'],
+    ['absolute http URL', 'http://evil.com'],
+    ['scheme-only prefix', 'javascript://evil.com'],
+    ['bare authority with a port', 'evil.com:443/x'],
+    ['userinfo authority', 'user@evil.com/x'],
+    ['encoded traversal, lowercase', '%2e%2e/%2e%2e/admin'],
+    ['encoded traversal, uppercase', '%2E%2E/admin'],
+    ['encoded slash', 'storage%2F..%2Fadmin'],
+    ['backslash traversal', 'storage\\..\\admin'],
+    ['bare backslash', 'storage\\butcheries'],
+    ['null byte', 'storage/butcheries\u0000/1'],
+    ['empty interior segment', 'storage//butcheries'],
+    ['trailing slash', 'storage/butcheries/'],
+    ['query injection', 'storage/butcheries?token=leak'],
+    ['fragment injection', 'storage/butcheries#/../admin'],
+    ['whitespace segment', 'storage/ butcheries'],
+    ['newline injection', 'storage/butcheries\n/1'],
+  ])(
+    'refuses a path that escapes the API base (%s) without making a network request',
+    async (_label, path) => {
+      const client = new PosterClient(baseConfig());
+
+      await expect(
+        client.call({ method: 'storage.getButcheries', path, httpMethod: 'GET' }),
+      ).rejects.toThrow(/malformed/i);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still validates the method name when a path is supplied', async () => {
+    const client = new PosterClient(baseConfig());
+
+    await expect(
+      client.call({ method: 'not a method!', path: 'storage/butcheries', httpMethod: 'GET' }),
+    ).rejects.toThrow(/malformed/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps every accepted path resolving under https://joinposter.com/api/', async () => {
+    const client = new PosterClient(baseConfig());
+
+    for (const path of ['orders', 'feedbacks/stats', 'storage/butcheries/9007199254740991']) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ response: {} }));
+      await client.call({ method: 'transactions.createOrder', path, httpMethod: 'GET' });
+    }
+
+    for (const [calledUrl] of fetchMock.mock.calls as [URL, RequestInit][]) {
+      expect(calledUrl.toString().startsWith('https://joinposter.com/api/')).toBe(true);
+    }
+  });
+
   it('caps concurrent in-flight requests at maxConcurrency', async () => {
     let inFlight = 0;
     let maxObserved = 0;

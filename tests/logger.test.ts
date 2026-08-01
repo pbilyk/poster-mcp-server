@@ -33,6 +33,17 @@ describe('redactSecrets', () => {
     expect(result['tool']).toBe('poster_clients_create_client');
   });
 
+  it('redacts employee credential fields (pass, pos_pass) without over-matching unrelated words', () => {
+    const input = { pass: 'hunter2', pos_pass: '1234', compass: 'north', login: 'marketer1' };
+
+    const result = redactSecrets(input) as Record<string, unknown>;
+
+    expect(result['pass']).toBe('[redacted]');
+    expect(result['pos_pass']).toBe('[redacted]');
+    expect(result['compass']).toBe('north');
+    expect(result['login']).toBe('marketer1');
+  });
+
   it('leaves primitives untouched', () => {
     expect(redactSecrets('hello')).toBe('hello');
     expect(redactSecrets(42)).toBe(42);
