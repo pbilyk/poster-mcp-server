@@ -111,6 +111,14 @@ export const WRITE_OFF_OPERATION_TYPE: ValueEnum = {
 /** storage.getPacks / getPack `type`. */
 export const PACK_TYPE: ValueEnum = { 0: 'basic', 1: 'custom' };
 
+/** finance.getTaxes / getTax / createTax / updateTax `type`: which tax regime a tax group is. */
+export const TAX_TYPE: ValueEnum = {
+  1: 'sales tax',
+  2: 'turnover tax',
+  3: 'VAT',
+  4: 'no tax',
+};
+
 /** Renders a value enum as description text, e.g. "1 = waste, 2 = manual waste". */
 export function describeValueEnum(source: ValueEnum): string {
   return Object.entries(source)
@@ -222,8 +230,18 @@ export function entityEnumValues(source: PosterEnum): number[] {
 }
 
 /**
- * A zod schema accepting exactly this enum's integers, described in this enum's own terms, so
- * validation and description can never go stale independently.
+ * The one string coercion this codebase performs on numeric fields, deliberately narrower than
+ * `z.coerce`: only a non-empty numeric string is converted, because Poster's own docs write these
+ * values as strings and string -> number is lossless there. Everything else (`null`, `''`, `' '`,
+ * `false`, `true`, `[]`) is passed through untouched so the validator behind it refuses the value
+ * instead of rounding it to a plausible one -- `z.coerce.number()` turns every one of those falsy
+ * inputs into 0, which on a tax rate is the number that means "no tax".
+ */
+export const numericStringOnly = (raw: unknown): unknown =>
+  typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+
+/**
+ * A zod schema accepting exactly these integers and nothing else.
  *
  * Built as a union of literals rather than a refined number on purpose: only the literal form
  * survives into the generated JSON Schema as `enum: [...]`, which is the part an MCP client
@@ -231,23 +249,34 @@ export function entityEnumValues(source: PosterEnum): number[] {
  * client looking at a bare "integer" -- weaker guidance than the hand-written unions this module
  * replaced, which would have made the refactor a regression. The preprocess step keeps the string
  * coercion the previous schemas had (Poster's own docs write these values as strings) without
- * costing the enum, since zod-to-json-schema renders a preprocess as its inner schema.
+ * costing the enum, since zod-to-json-schema renders a preprocess as its inner schema. Nothing but
+ * a non-empty numeric string is touched, so `true`, `'yes'` and `''` still reach the union and are
+ * still refused.
  */
-export function entityTypeSchema(
-  source: PosterEnum,
-  extraNote?: string,
+export function numericEnumSchema(
+  values: readonly number[],
+  description: string,
   // Input is `unknown` rather than `number` because of the string-coercion preprocess step.
 ): z.ZodType<number, z.ZodTypeDef, unknown> {
-  const values = entityEnumValues(source);
-  const described = `${describeEntityEnum(source)}.${extraNote ? ` ${extraNote}` : ''}`;
-
   const literals = values.map((value) => z.literal(value));
   const inner =
     literals.length === 1
       ? literals[0]!
       : z.union(literals as unknown as [z.ZodLiteral<number>, z.ZodLiteral<number>]);
 
-  return z
-    .preprocess((raw) => (typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw), inner)
-    .describe(described);
+  return z.preprocess(numericStringOnly, inner).describe(description);
+}
+
+/**
+ * A zod schema accepting exactly this enum's integers, described in this enum's own terms, so
+ * validation and description can never go stale independently.
+ */
+export function entityTypeSchema(
+  source: PosterEnum,
+  extraNote?: string,
+): z.ZodType<number, z.ZodTypeDef, unknown> {
+  return numericEnumSchema(
+    entityEnumValues(source),
+    `${describeEntityEnum(source)}.${extraNote ? ` ${extraNote}` : ''}`,
+  );
 }
