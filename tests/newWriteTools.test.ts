@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { zodToJsonSchema } from 'zod-to-json-schema';
 import { describe, expect, it } from 'vitest';
 import { clientsTools } from '../src/tools/clients.js';
 import { financeTools } from '../src/tools/finance.js';
@@ -688,6 +689,173 @@ describe('supplier tools', () => {
     expect(tool.buildRequest(z.object(tool.inputSchema).parse({ id_1c: true })).query).toEqual({
       id_1c: true,
     });
+  });
+});
+
+describe('tax group tools', () => {
+  it('lists taxes with no parameters and reads one by tax_id', () => {
+    const list = find(financeTools, 'poster_finance_get_taxes');
+    expect(list.kind).toBe('read');
+    expect(list.posterMethod).toBe('finance.getTaxes');
+    expect(list.httpMethod).toBe('GET');
+    expect(list.buildRequest(z.object(list.inputSchema).parse({}))).toEqual({});
+
+    const one = find(financeTools, 'poster_finance_get_tax');
+    expect(one.kind).toBe('read');
+    expect(one.posterMethod).toBe('finance.getTax');
+    const schema = z.object(one.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(one.buildRequest(schema.parse({ tax_id: 3 })).query).toEqual({ tax_id: 3 });
+  });
+
+  it('creates a tax requiring name, value, and type', () => {
+    const tool = find(financeTools, 'poster_finance_create_tax');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('finance.createTax');
+    // A GET here would put the tax name and rate into a query string.
+    expect(tool.httpMethod).toBe('POST');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ name: 'VAT 20%' })).toThrow();
+    expect(() => schema.parse({ name: 'VAT 20%', value: 20 })).toThrow();
+
+    const parsed = schema.parse({ name: 'VAT 20%', value: 20, type: 3, fiscal: 1 });
+    expect(tool.buildRequest(parsed).body).toEqual({
+      name: 'VAT 20%',
+      value: 20,
+      type: 3,
+      fiscal: 1,
+    });
+  });
+
+  // fiscal drives fiscal-printer behavior, so anything but 0/1 must be refused outright rather
+  // than coerced into a truthy value. '1' is the exception: Poster's own docs write these values
+  // as strings, and string -> number is lossless here, unlike true/'yes'/''.
+  it('rejects a fiscal flag other than 0 or 1 on both create and update', () => {
+    const cases = [
+      ['poster_finance_create_tax', { name: 'VAT', value: 20, type: 3 }],
+      ['poster_finance_update_tax', { tax_id: 1 }],
+    ] as const;
+    for (const [name, base] of cases) {
+      const schema = z.object(find(financeTools, name).inputSchema);
+      for (const fiscal of [2, true, 'yes', '', '1.5', null]) {
+        expect(() => schema.parse({ ...base, fiscal })).toThrow();
+      }
+      expect(schema.parse({ ...base, fiscal: '1' }).fiscal).toBe(1);
+      expect(schema.parse({ ...base, fiscal: '0' }).fiscal).toBe(0);
+    }
+  });
+
+  // `value` decides what customers are charged, so it gets the same strictness as `fiscal`:
+  // z.coerce would have turned null/''/' '/false/[] into 0 -- a live 0% tax group -- and true
+  // into 1. An LLM passing `value: null` to mean "leave the rate alone" must be refused, not
+  // silently write a 0% rate. `fiscal_program` addresses a fiscal printer and 0 is Poster's
+  // meaningful default, so junk must not be indistinguishable from a deliberate reset either.
+  it('refuses non-numeric junk for value and fiscal_program on both create and update', () => {
+    const cases = [
+      ['poster_finance_create_tax', { name: 'VAT', type: 3 }],
+      ['poster_finance_update_tax', { tax_id: 1 }],
+    ] as const;
+    for (const [name, base] of cases) {
+      const schema = z.object(find(financeTools, name).inputSchema);
+      for (const junk of [null, '', ' ', false, true, []]) {
+        expect(() => schema.parse({ ...base, value: junk })).toThrow();
+        expect(() => schema.parse({ ...base, value: 20, fiscal_program: junk })).toThrow();
+      }
+      expect(schema.parse({ ...base, value: '20', fiscal_program: '2' })).toMatchObject({
+        value: 20,
+        fiscal_program: 2,
+      });
+      expect(schema.parse({ ...base, value: 20, fiscal_program: 0 })).toMatchObject({
+        value: 20,
+        fiscal_program: 0,
+      });
+    }
+  });
+
+  // The literal-union-plus-preprocess shape (as in posterEnums.entityTypeSchema) is what lets a
+  // string through without costing the JSON Schema `enum` an MCP client is actually steered by.
+  it('coerces string type/fiscal while keeping the JSON Schema enum', () => {
+    const tool = find(financeTools, 'poster_finance_create_tax');
+    const schema = z.object(tool.inputSchema);
+    expect(schema.parse({ name: 'VAT', value: '20', type: '3', fiscal: '1' })).toMatchObject({
+      value: 20,
+      type: 3,
+      fiscal: 1,
+    });
+    expect(() => schema.parse({ name: 'VAT', value: 20, type: 5 })).toThrow();
+    expect(() => schema.parse({ name: 'VAT', value: 20, type: '5' })).toThrow();
+
+    const json = zodToJsonSchema(schema) as {
+      properties: Record<string, { enum?: number[] }>;
+    };
+    expect(json.properties.type?.enum).toEqual([1, 2, 3, 4]);
+    expect(json.properties.fiscal?.enum).toEqual([0, 1]);
+  });
+
+  it('updates a tax by required tax_id with every other field optional', () => {
+    const tool = find(financeTools, 'poster_finance_update_tax');
+    expect(tool.kind).toBe('write');
+    expect(tool.posterMethod).toBe('finance.updateTax');
+    expect(tool.httpMethod).toBe('POST');
+    expect(tool.annotations.idempotentHint).toBe(true);
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({ name: 'VAT' })).toThrow();
+
+    expect(tool.buildRequest(schema.parse({ tax_id: 4 })).body).toEqual({ tax_id: 4 });
+    const parsed = schema.parse({ tax_id: 4, value: 7, fiscal_program: 2 });
+    expect(tool.buildRequest(parsed).body).toEqual({ tax_id: 4, value: 7, fiscal_program: 2 });
+  });
+
+  it('removes a tax as a delete-kind tool', () => {
+    const tool = find(financeTools, 'poster_finance_remove_tax');
+    expect(tool.kind).toBe('delete');
+    expect(tool.annotations.destructiveHint).toBe(true);
+    expect(tool.posterMethod).toBe('finance.removeTax');
+    expect(tool.httpMethod).toBe('POST');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(tool.buildRequest(schema.parse({ tax_id: 9 })).body).toEqual({ tax_id: 9 });
+  });
+
+  // The doc bug: Poster's prose and its own example disagree on what `delete` means, so the
+  // description must hedge rather than assert either reading.
+  it('flags the read-side `delete` field as documented inconsistently', () => {
+    const description = find(financeTools, 'poster_finance_get_taxes').description;
+    expect(description).toContain('inconsistently');
+    expect(description).toContain('not live-verified');
+    // Only the existence of a `country` field is established -- its format is not.
+    expect(description).not.toContain('ISO 3166');
+  });
+});
+
+describe('ingredient delete tool', () => {
+  it('removes an ingredient by ingredient_id as a delete-kind tool', () => {
+    const tool = find(menuTools, 'poster_menu_remove_ingredient');
+    expect(tool.kind).toBe('delete');
+    expect(tool.annotations.destructiveHint).toBe(true);
+    expect(tool.annotations.idempotentHint).toBe(true);
+    expect(tool.posterMethod).toBe('menu.removeIngredient');
+    expect(tool.httpMethod).toBe('POST');
+    const schema = z.object(tool.inputSchema);
+    expect(() => schema.parse({})).toThrow();
+    expect(tool.buildRequest(schema.parse({ ingredient_id: 12 })).body).toEqual({
+      ingredient_id: 12,
+    });
+  });
+});
+
+// Poster soft-deletes elsewhere in this API (menu.getIngredients returns delete="1"), and neither
+// endpoint's semantics are live-verified, so these hedges must survive rewording rather than be
+// quietly hardened into a claim that the record is gone or that an update only patches.
+describe('removal and update descriptions keep their unverified-semantics hedges', () => {
+  it('hedges removal as possibly-soft and update as possibly-full-state', () => {
+    expect(find(financeTools, 'poster_finance_remove_tax').description).toContain('soft delete');
+    expect(find(menuTools, 'poster_menu_remove_ingredient').description).toContain('soft delete');
+
+    const update = find(financeTools, 'poster_finance_update_tax').description;
+    expect(update).toContain('not verified');
+    expect(update).toContain('poster_finance_get_tax');
+    expect(update).toContain('fiscal');
   });
 });
 

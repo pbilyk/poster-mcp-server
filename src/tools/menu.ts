@@ -436,6 +436,29 @@ export const menuTools = [
   }),
 
   defineTool({
+    name: 'poster_menu_remove_ingredient',
+    title: 'Remove an ingredient',
+    description:
+      'Removes an ingredient from the master list. This may be a soft delete rather than a ' +
+      'permanent one -- poster_menu_get_ingredients can still return the record with delete="1" ' +
+      '-- and which it is here is not live-verified, so check that list afterward rather than ' +
+      'assuming the ingredient is gone. Check dish and prepack tech cards first ' +
+      '(poster_menu_get_product, poster_menu_get_prepack): a tech card still referencing the ' +
+      'ingredient risks breaking, though Poster may instead refuse the removal -- neither outcome ' +
+      'is verified. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'menu.removeIngredient',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      ingredient_id: positiveInt.describe(
+        'Ingredient ID to remove (see poster_menu_get_ingredients).',
+      ),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
     name: 'poster_menu_get_prepacks',
     title: 'List semi-finished products (prepacks)',
     description:
