@@ -311,7 +311,7 @@ describe('transactions tool definitions', () => {
     expect(tool.buildRequest(parsed).body).toEqual(parsed);
   });
 
-  it('serializes dish modifications to a JSON string when adding a product', () => {
+  it('serializes dish modifications to a JSON string sorted by modification ID', () => {
     const tool = find(transactionsTools, 'poster_transactions_add_product');
     expect(tool.kind).toBe('write');
     const schema = z.object(tool.inputSchema);
@@ -320,7 +320,11 @@ describe('transactions tool definitions', () => {
       spot_tablet_id: 1,
       transaction_id: 1950,
       product_id: 112,
-      modification: [{ m: 19, a: 1 }],
+      modification: [
+        { m: 35, a: 1 },
+        { m: 19, a: 2 },
+        { m: 27, a: 1 },
+      ],
     });
 
     const request = tool.buildRequest(parsed);
@@ -328,7 +332,7 @@ describe('transactions tool definitions', () => {
     expect(request.body).toMatchObject({
       transaction_id: 1950,
       product_id: 112,
-      modification: '[{"m":19,"a":1}]',
+      modification: '[{"m":19,"a":2},{"m":27,"a":1},{"m":35,"a":1}]',
     });
   });
 

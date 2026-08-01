@@ -7,10 +7,13 @@ const dishModification = z.object({
   a: positiveInt.describe('Dish modification count.'),
 });
 
+// Sorted by "m" so the string stays stable across add -> change count -> remove, which pass
+// `modification` to identify an existing line item. Poster mandates this order only for
+// createIncomingOrder's promotion involved_products[]; it says nothing either way here.
 function modificationQuery(
   mods: z.infer<typeof dishModification>[] | undefined,
 ): string | undefined {
-  return mods && mods.length > 0 ? JSON.stringify(mods) : undefined;
+  return mods && mods.length > 0 ? JSON.stringify([...mods].sort((a, b) => a.m - b.m)) : undefined;
 }
 
 export const transactionsTools = [
