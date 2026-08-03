@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { dateYmdCompact, dateYmdHis, positiveInt } from '../schemas/common.js';
+import {
+  dateIso8601,
+  dateYmd,
+  dateYmdCompact,
+  dateYmdHis,
+  page,
+  perPage,
+  positiveInt,
+} from '../schemas/common.js';
 import type { PosterEnum } from '../schemas/posterEnums.js';
 import {
   LEFTOVERS_FILTER_TYPE,
@@ -7,7 +15,9 @@ import {
   MOVING_LINE_TYPE,
   PACK_TYPE,
   READ_ENTITY_TYPE,
+  REPORT_MOVEMENT_FILTER_TYPE,
   SUPPLY_LINE_TYPE,
+  TECH_CARD_ELEMENT_TYPE,
   WRITE_OFF_LINE_TYPE,
   WRITE_OFF_OPERATION_TYPE,
   describeEntityEnum,
@@ -169,6 +179,72 @@ function annotateResponseField(
   return { ...body, [field]: annotateReadTypes(rows as unknown[], target, writeTypeKey) };
 }
 
+/**
+ * Butchery lines. Unlike every older storage write, these endpoints are REST paths taking a
+ * camelCase body, so the snake_case parameters this repo exposes are translated in buildRequest.
+ */
+const butcheryFromIngredient = z.object({
+  ingredient_id: positiveInt.describe(
+    'Ingredient being broken down (poster_menu_get_ingredients).',
+  ),
+  storage_id: positiveInt.describe('Storage the ingredient is deducted from.'),
+  count: z.coerce.number().positive().describe('Quantity consumed, in the ingredient unit.'),
+});
+
+const butcheryToIngredient = z.object({
+  ingredient_id: positiveInt.describe('Resulting ingredient (poster_menu_get_ingredients).'),
+  storage_id: positiveInt.describe('Storage the resulting ingredient is added to.'),
+  count: z.coerce.number().positive().describe('Quantity produced, in the ingredient unit.'),
+  selfprice_percent: z.coerce
+    .number()
+    .min(0)
+    .max(100)
+    .describe(
+      'Share of the source cost this result carries, in percent -- how the input cost is split ' +
+        'across the outputs. Must total exactly 100 across all result lines.',
+    ),
+});
+
+/** Poster answers 422/221 unless the cost shares total exactly 100, so it is checked before the write. */
+function sharesTotal100(lines: readonly { selfprice_percent: number }[]): boolean {
+  const total = lines.reduce((sum, line) => sum + line.selfprice_percent, 0);
+  return Math.abs(total - 100) < 1e-9;
+}
+
+const butcheryResults = butcheryToIngredient.array().min(1).max(200).refine(sharesTotal100, {
+  message: 'selfprice_percent must total exactly 100 across all result lines.',
+});
+
+interface ButcheryLineInput {
+  ingredient_id: number;
+  storage_id: number;
+  count: number;
+}
+
+function toButcheryLine(line: ButcheryLineInput): Record<string, number> {
+  return { ingredientId: line.ingredient_id, storageId: line.storage_id, count: line.count };
+}
+
+function toButcheryResult(
+  line: ButcheryLineInput & { selfprice_percent: number },
+): Record<string, number> {
+  return { ...toButcheryLine(line), selfpricePercent: line.selfprice_percent };
+}
+
+function butcheryBody(input: {
+  date: string;
+  comment?: string;
+  from_ingredients: ButcheryLineInput[];
+  to_ingredients: (ButcheryLineInput & { selfprice_percent: number })[];
+}): Record<string, unknown> {
+  return {
+    date: input.date,
+    comment: input.comment,
+    fromIngredients: input.from_ingredients.map(toButcheryLine),
+    toIngredients: input.to_ingredients.map(toButcheryResult),
+  };
+}
+
 interface RawSupply {
   supply_id?: unknown;
   storage_id?: unknown;
@@ -208,6 +284,52 @@ export const storageTools = [
         type: input.type,
         category_id: input.category_id,
         zero_leftovers: input.zero_leftovers,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_report_movement',
+    title: 'Ingredient movement report (Рух інгредієнтів)',
+    description:
+      'The stock movement report for a date range: one row per ingredient with start (opening ' +
+      'balance), income (everything supplied in), write_offs (everything consumed out), and end ' +
+      '(closing balance), plus cost_start/cost_end, the average food cost at each end of the ' +
+      'period. This is the reconciliation view poster_storage_get_leftovers cannot give -- ' +
+      'leftovers is a single snapshot of stock right now, whereas this explains how a balance got ' +
+      'where it is, so start + income - write_offs should equal end and a row where it does not is ' +
+      'worth investigating. Despite the ingredient_id/ingredient_name field names, rows describe ' +
+      'whichever kind the `type` filter selects, not only ingredients. Mind that filter: its enum ' +
+      `is ${describeEntityEnum(REPORT_MOVEMENT_FILTER_TYPE)}, which is close to the REVERSE of ` +
+      `poster_storage_get_leftovers' filter (${describeEntityEnum(LEFTOVERS_FILTER_TYPE)}) for the ` +
+      'same parameter name -- never carry a type value between the two. cost_start/cost_end are ' +
+      "per unit and, per Poster's docs, already in MAJOR currency units (its example shows 13.63), " +
+      'unlike the minor-unit cost fields on poster_storage_get_write_offs; nothing is converted ' +
+      'here either way. Doc-derived, not live-verified -- check the first real result against ' +
+      "Poster's admin UI.",
+    kind: 'read',
+    posterMethod: 'storage.getReportMovement',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact
+        .optional()
+        .describe('Start date, YYYYMMDD, inclusive. Defaults to one month ago.'),
+      date_to: dateYmdCompact
+        .optional()
+        .describe('End date, YYYYMMDD, inclusive. Defaults to today.'),
+      storage_id: positiveInt.optional().describe('Only report on this storage. Omit for all.'),
+      type: entityTypeSchema(
+        REPORT_MOVEMENT_FILTER_TYPE,
+        'Omit for all kinds. NOT the same numbering as the leftovers filter.',
+      ).optional(),
+    },
+    // Poster wants camelCase dateFrom/dateTo but snake_case storage_id, as on the write-offs list.
+    buildRequest: (input) => ({
+      query: {
+        dateFrom: input.date_from,
+        dateTo: input.date_to,
+        storage_id: input.storage_id,
+        type: input.type,
       },
     }),
   }),
@@ -386,6 +508,32 @@ export const storageTools = [
     buildRequest: (input) => ({ query: { supply_id: input.supply_id } }),
     transformResponse: (result) =>
       annotateResponseField(result, 'ingredients', SUPPLY_LINE_TYPE, 'supply_line_type'),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_supply_ingredients',
+    title: "Get a supply's lines only",
+    description:
+      'Retrieves just the line items of one supply: ingredient_id, supply_ingredient_num ' +
+      '(quantity), supply_ingredient_sum, supply_ingredient_sum_netto (only when the account has ' +
+      '"Calculate cost and net profit" enabled), ingredient_name, ingredient_unit (kg/p/l) and ' +
+      'tax_id. A narrower sibling of poster_storage_get_supply, which returns the same lines plus ' +
+      'the supply header (supplier, storage, date, totals) and annotates each line with the write ' +
+      'type needed to edit it -- prefer that one for a read-modify-write round trip, and this one ' +
+      'only when the header is genuinely not wanted. It carries no `type` field at all, so no ' +
+      'enum translation applies. WATCH THE UNITS: Poster documents supply_ingredient_sum here as ' +
+      'MINOR currency units (cents -- its example shows "15000" for a 150.00 line), while ' +
+      "poster_storage_get_supply's docs show the identically named field on the same supply as " +
+      '"150.00", i.e. major units. Both cannot be right; nothing is converted in either tool, so ' +
+      "compare one real supply's lines against Poster's admin UI before doing arithmetic on these " +
+      'numbers, and do not assume the two tools agree.',
+    kind: 'read',
+    posterMethod: 'storage.getSupplyIngredients',
+    httpMethod: 'GET',
+    inputSchema: {
+      supply_id: positiveInt.describe('Supply ID (from poster_storage_get_supplies).'),
+    },
+    buildRequest: (input) => ({ query: { supply_id: input.supply_id } }),
   }),
 
   defineTool({
@@ -694,6 +842,75 @@ export const storageTools = [
       ),
     },
     buildRequest: (input) => ({ query: { manufacture_id: input.manufacture_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_manufactures_write_offs',
+    title: 'Manufacture wastes (what production consumed)',
+    description:
+      'Lists production batches in a date range together with the stock each one CONSUMED -- the ' +
+      'half poster_storage_get_manufactures does not report. Each data entry is a manufacture ' +
+      '(manufacture_id, storage_id, date) holding `products` made, and every product holds its own ' +
+      '`write_offs` array of the ingredients/prepacks burned to make it (ingredient_id, weight). ' +
+      'Use it to check theoretical consumption against poster_storage_get_write_offs, or to see ' +
+      'what a batch would return to stock before deleting it with ' +
+      'poster_storage_delete_manufacture. Two DIFFERENT `type` enums are nested one inside the ' +
+      `other here: on a product it is ${describeEntityEnum(MANUFACTURE_PRODUCT_TYPE)}, and on a ` +
+      `write_offs row it is ${describeEntityEnum(TECH_CARD_ELEMENT_TYPE)} -- so 1 and 2 both flip ` +
+      'meaning between the two levels of the same response. Neither is a read-side entity type, ' +
+      'so nothing is annotated. Both dates are REQUIRED and use "YYYY-MM-DD" -- not the YYYYMMDD ' +
+      'every other storage list tool takes. Response is paginated (count, page{per_page,page,' +
+      "count}, data), defaulting to 100 per page, max 1000. per_page is Poster's own spelling " +
+      'here, unlike the camelCase dates elsewhere in this namespace. Poster does not state the ' +
+      'unit of the per-product sum/sum_netto and nothing is converted; sum_netto only appears when ' +
+      'the account has "Calculate cost and net profit" enabled.',
+    kind: 'read',
+    posterMethod: 'storage.getManufacturesWriteOffs',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmd.describe('Start date, YYYY-MM-DD. Required by Poster.'),
+      date_to: dateYmd.describe('End date, YYYY-MM-DD. Required by Poster.'),
+      per_page: perPage.describe('Batches per page, 1-1000. Poster defaults to 100.'),
+      page: page.describe('Page number, 1-based. Poster defaults to 1.'),
+    },
+    buildRequest: (input) => ({
+      query: {
+        date_from: input.date_from,
+        date_to: input.date_to,
+        per_page: input.per_page,
+        page: input.page,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_create_pack',
+    title: 'Create a pack',
+    description:
+      'Creates a packaging unit (e.g. a 0.5 kg box), returning the new pack_id for the optional ' +
+      '`packing` field on supply, transfer and write-off lines. `count` is how much of `unit` one ' +
+      'pack holds, so unit="kg" with count=0.5 means each pack is half a kilogram; a line then ' +
+      'passes its quantity in PACKS rather than in the base unit. Check ' +
+      'poster_storage_get_packs first -- packs are account-wide and duplicating an existing one ' +
+      'splits future lines across two IDs for the same physical packaging. Poster offers no ' +
+      'updatePack or deletePack in the public API, so a wrong name or count is admin-UI-only work ' +
+      'to correct. Carries no price and moves no stock. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.createPack',
+    httpMethod: 'POST',
+    inputSchema: {
+      name: z.string().min(1).max(255).describe('Pack name, e.g. "Ящик".'),
+      unit: z
+        .enum(['kg', 'p', 'l'])
+        .describe('Base unit the count is measured in: kg = kilograms, p = pieces, l = litres.'),
+      count: z.coerce
+        .number()
+        .positive()
+        .describe('How much of `unit` one pack holds, e.g. 0.5 for a half-kilogram box.'),
+    },
+    buildRequest: (input) => ({
+      body: { name: input.name, unit: input.unit, count: input.count },
+    }),
   }),
 
   defineTool({
@@ -1020,6 +1237,161 @@ export const storageTools = [
         reason_id: input.reason_id,
       },
     }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_butcheries',
+    title: 'List butcheries (ingredient reprocessing)',
+    description:
+      'Lists butchery records in a date range -- Poster\'s "Обробка"/reprocessing document, where ' +
+      'one bought ingredient is broken down into several derived ones (a whole salmon into steak ' +
+      'and fillet, a carcass into cuts). Each entry has id, date, comment, userId, plus ' +
+      'fromIngredients (what was consumed: ingredientId, storageId, name, unit, count, sum, ' +
+      'sumNetto) and toIngredients (what came out, the same fields plus selfpricePercent, the ' +
+      'share of the input cost that result carries). This is the operation neither ' +
+      'poster_storage_create_manufacture (which builds a dish or prepack from a tech card) nor ' +
+      'poster_storage_create_write_off (which only removes stock) can express: stock leaves as one ' +
+      'ingredient and arrives as several, with the cost split between them. Response is paginated ' +
+      'under response.data with response.pagination (total, perPage, currentPage, totalPages). Note ' +
+      'the date format: these newer REST endpoints take ISO-8601 with a zone ' +
+      '("2024-09-16T11:36Z"), NOT the "YYYY-MM-DD HH:MM:SS" or YYYYMMDD every older storage tool ' +
+      'takes. Poster does not state whether sum/sumNetto are minor or major currency units and ' +
+      'nothing is converted here -- doc-derived, not live-verified, so check one record against ' +
+      "Poster's admin UI before doing arithmetic on those figures.",
+    kind: 'read',
+    posterMethod: 'storage.getButcheries',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateIso8601
+        .optional()
+        .describe('Start of the range, ISO-8601, e.g. "2024-09-01T00:00Z".'),
+      date_to: dateIso8601
+        .optional()
+        .describe('End of the range, ISO-8601, e.g. "2024-09-30T23:59Z".'),
+      per_page: perPage.describe('Butcheries per page, 1-1000. Poster defaults to 100.'),
+      page: page.describe('Page number, 1-based.'),
+    },
+    // Poster wants camelCase perPage/dateFrom/dateTo on this endpoint; snake_case stays
+    // caller-facing, as everywhere else in this repo.
+    buildRequest: (input) => ({
+      path: 'storage/butcheries',
+      query: {
+        page: input.page,
+        perPage: input.per_page,
+        dateFrom: input.date_from,
+        dateTo: input.date_to,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_get_butchery',
+    title: 'Get a butchery (ingredient reprocessing)',
+    description:
+      'Retrieves one butchery record by ID: date, comment, userId, and the full fromIngredients / ' +
+      'toIngredients breakdown with per-line count, sum, sumNetto and selfpricePercent. The way to ' +
+      'read the current lines before rewriting them with poster_storage_update_butchery, which ' +
+      'replaces both lists wholesale. IDs come from poster_storage_get_butcheries. Same ' +
+      'unverified sum/sumNetto unit caveat as the list tool.',
+    kind: 'read',
+    posterMethod: 'storage.getButchery',
+    httpMethod: 'GET',
+    inputSchema: {
+      butchery_id: positiveInt.describe('Butchery ID (from poster_storage_get_butcheries).'),
+    },
+    buildRequest: (input) => ({ path: `storage/butcheries/${input.butchery_id}` }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_create_butchery',
+    title: 'Record a butchery (ingredient reprocessing)',
+    description:
+      'Records breaking one or more ingredients down into others: the from_ingredients leave ' +
+      'stock and the to_ingredients arrive in it, immediately. Use this rather than a write-off ' +
+      'plus a supply -- doing it as two documents loses the cost link between input and outputs, ' +
+      'which is exactly what selfprice_percent carries here. selfprice_percent is how the input ' +
+      'cost is divided across the results (40/60 for steak and fillet off one salmon) and Poster ' +
+      'rejects the whole call unless the shares total exactly 100, so that is checked here first. ' +
+      'Each line names its own storage_id, so an input may be pulled from one storage and the ' +
+      'results placed in another. `date` is ISO-8601 with a zone ("2024-09-16T11:36Z"), not the ' +
+      'format the older storage tools take, and Poster refuses a date outside the currently open ' +
+      'inventory period (error 219). Poster also gates this feature by pricing plan (error 512). ' +
+      'Returns the created record, including the computed per-line sum/sumNetto. Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.createButchery',
+    httpMethod: 'POST',
+    inputSchema: {
+      date: dateIso8601.describe('Processing date/time, ISO-8601 with a zone.'),
+      comment: z.string().max(2000).optional().describe('Comment for the butchery.'),
+      from_ingredients: butcheryFromIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('Ingredients consumed by the processing.'),
+      to_ingredients: butcheryResults.describe(
+        'Ingredients produced. selfprice_percent must total exactly 100 across these lines.',
+      ),
+    },
+    buildRequest: (input) => ({ path: 'storage/butcheries', body: butcheryBody(input) }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_update_butchery',
+    title: 'Update a butchery (ingredient reprocessing)',
+    description:
+      'Rewrites an existing butchery: its date, comment, and BOTH line lists. The lines REPLACE ' +
+      'the existing ones, so send every line the record should end up with, not just the changed ' +
+      'ones -- read the current ones with poster_storage_get_butchery first. Because the original ' +
+      'lines are reversed and the new ones applied, this moves stock in both directions and ' +
+      're-splits the cost; selfprice_percent must still total exactly 100. Same ISO-8601 date and ' +
+      'open-inventory-period rules as poster_storage_create_butchery. This is the one storage tool ' +
+      'Poster serves over HTTP PUT. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'storage.updateButchery',
+    httpMethod: 'PUT',
+    idempotent: true,
+    inputSchema: {
+      butchery_id: positiveInt.describe(
+        'Butchery ID to update (from poster_storage_get_butcheries).',
+      ),
+      date: dateIso8601.describe('Processing date/time, ISO-8601 with a zone.'),
+      comment: z.string().max(2000).optional().describe('Comment for the butchery.'),
+      from_ingredients: butcheryFromIngredient
+        .array()
+        .min(1)
+        .max(200)
+        .describe('The complete replacement list of consumed ingredients.'),
+      to_ingredients: butcheryResults.describe(
+        'The complete replacement list of produced ingredients, shares totalling exactly 100.',
+      ),
+    },
+    buildRequest: (input) => ({
+      path: `storage/butcheries/${input.butchery_id}`,
+      body: butcheryBody(input),
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_storage_delete_butchery',
+    title: 'Delete a butchery (ingredient reprocessing)',
+    description:
+      'Permanently deletes a butchery record, reversing both halves of what it did: the produced ' +
+      'ingredients come back out of stock and the consumed ones go back in. Read it with ' +
+      'poster_storage_get_butchery first; there is no undo and no confirmation. If anything the ' +
+      'butchery produced has since been sold, written off or reprocessed again, the reversal puts ' +
+      'stock into a state Poster has already reported on -- not blocked here, and not ' +
+      'live-verified. Poster returns response=true for this method rather than an ID. Requires ' +
+      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'storage.deleteButchery',
+    httpMethod: 'DELETE',
+    inputSchema: {
+      butchery_id: positiveInt.describe(
+        'Butchery ID to delete (from poster_storage_get_butcheries).',
+      ),
+    },
+    buildRequest: (input) => ({ path: `storage/butcheries/${input.butchery_id}` }),
   }),
 
   defineTool({

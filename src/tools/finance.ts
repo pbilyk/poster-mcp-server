@@ -1,14 +1,85 @@
 import { z } from 'zod';
-import { dateYmdCompact, dateYmdHis, positiveInt } from '../schemas/common.js';
+import { dateYmdCompact, dateYmdHis, positiveInt, zeroOrOne } from '../schemas/common.js';
 import {
   TAX_TYPE,
+  type ValueEnum,
   describeValueEnum,
   numericEnumSchema,
   numericStringOnly,
 } from '../schemas/posterEnums.js';
 import { defineTool } from './types.js';
 
-const zeroOrOne = z.union([z.literal(0), z.literal(1)]);
+const accountType = z
+  .union([z.literal(1), z.literal(2), z.literal(3)])
+  .describe('Account type: 1 = non-cash, 2 = bank card, 3 = cash.');
+
+const currencyId = positiveInt.describe(
+  'Poster currency ID: 1 = hryvnia, 3 = dollar, 4 = euro, 5 = tenge, 6 = lari, 7 = baht, 8 = dram.',
+);
+
+/**
+ * Cash-shift endpoints time-stamp to the minute, not the second, so `dateYmdHis` does not fit.
+ * Local rather than in `src/schemas/common.ts` only because this change is scoped to this file --
+ * it belongs next to the other date helpers if a second namespace ever needs it.
+ */
+const dateYmdHi = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, 'Expected date in "YYYY-MM-DD HH:MM" format');
+
+/** finance.getCashShiftTransactions `type` / createCashShiftTransaction `type_id`. */
+const CASH_SHIFT_TRANSACTION_TYPE: ValueEnum = {
+  1: 'opening',
+  2: 'income',
+  3: 'expenditure',
+  4: 'safe drop (collection)',
+  5: 'closing',
+};
+
+/**
+ * Only 2/3/4 are writable: Poster generates the opening (1) and closing (5) transactions itself
+ * from openCashShift/closeCashShift and rejects both create and update calls carrying them.
+ */
+const cashShiftTransactionType = numericEnumSchema(
+  [2, 3, 4],
+  `Register-shift transaction type: ${describeValueEnum(CASH_SHIFT_TRANSACTION_TYPE)}. Only ` +
+    '2, 3 and 4 can be written -- 1 and 5 are created by opening and closing the shift itself.',
+);
+
+// Same strictness rationale as `fiscal` above: this drives a fiscal printer, and 0 is a meaningful
+// default, so `z.coerce` (which turns null/''/false into 0) must not stand in for a deliberate value.
+const isFiscal = numericEnumSchema(
+  [0, 1],
+  'Whether the operation is registered on the fiscal printer: 0 = no (Poster default), 1 = yes.',
+);
+
+/**
+ * Cash-shift amounts are written in MAJOR currency units (Poster's own examples pass 123.45), while
+ * every cash-shift read endpoint returns minor units. 0 is a legitimate value (an empty register),
+ * so the strict preprocess is used instead of `z.coerce`, which would turn null/''/false into 0 --
+ * an opening float of "nothing" is exactly the value that must not be reachable by accident.
+ */
+const cashShiftAmount = z
+  .preprocess(numericStringOnly, z.number().nonnegative())
+  .describe(
+    'Amount in MAJOR currency units (e.g. 123.45), unlike the minor units (cents) the cash-shift ' +
+      'read tools return.',
+  );
+
+const cashShiftReadUnitsNote =
+  'All amounts in the response are in minor currency units (e.g. cents), and timestart/timeend are ' +
+  'millisecond timestamps.';
+
+// Poster's docs disagree with themselves on this endpoint's date parameter: the parameter table
+// says `Ymd`, while their own request example passes '16112017', which reads as `dmY`. Both forms
+// are 8 digits, so neither can be told from the other by validation -- the ambiguity is passed on
+// to the caller in the description instead of being guessed at here.
+const updateTransactionDate = z
+  .union([dateYmdHis, dateYmdCompact])
+  .describe(
+    'Transaction date. Pass "YYYY-MM-DD HH:MM:SS" -- the unambiguous form finance.createTransactions ' +
+      'documents. An 8-digit form is also accepted, but Poster documents it as `Ymd` while its own ' +
+      'example for this endpoint ("16112017") reads as `dmY`, so which one it parses is unverified.',
+  );
 
 const taxType = numericEnumSchema(
   Object.keys(TAX_TYPE).map(Number),
@@ -323,5 +394,451 @@ export const financeTools = [
       tax_id: positiveInt.describe('Tax group ID to remove (see poster_finance_get_taxes).'),
     },
     buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_get_cash_shifts',
+    title: 'List register shifts',
+    description:
+      'Lists register (cash) shifts over a date range: cash_shift_id, spot_id, open/close times, ' +
+      'amount_start, amount_end, amount_debit (income), amount_credit (expenses), ' +
+      'amount_sell_cash, amount_sell_card, amount_collection (safe drops), and the employees who ' +
+      `opened and closed each shift. ${cashShiftReadUnitsNote} Defaults to the last month when no ` +
+      'dates are given. Use poster_finance_get_cash_shift_transactions for the individual ' +
+      'movements inside one shift.',
+    kind: 'read',
+    posterMethod: 'finance.getCashShifts',
+    httpMethod: 'GET',
+    inputSchema: {
+      spot_id: positiveInt.optional().describe('Location ID (see poster_access_get_spots).'),
+      date_from: dateYmdCompact.optional().describe('Start date, YYYYMMDD, inclusive.'),
+      date_to: dateYmdCompact.optional().describe('End date, YYYYMMDD, inclusive.'),
+      timezone: z
+        .literal('client')
+        .optional()
+        .describe("Pass 'client' to get date_start/date_end in the account's time zone."),
+    },
+    // Poster wants camelCase dateFrom/dateTo here; snake_case is kept caller-facing per the house
+    // convention. The timezone flag is sent under both spellings on purpose: Poster's parameter
+    // table names it `timezones` while its own request example sends `timezone`, and getting it
+    // wrong silently returns timestamps in the wrong zone rather than erroring.
+    buildRequest: (input) => ({
+      query: {
+        spot_id: input.spot_id,
+        dateFrom: input.date_from,
+        dateTo: input.date_to,
+        timezone: input.timezone,
+        timezones: input.timezone,
+      },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_get_cash_shift',
+    title: 'Get a register shift',
+    description:
+      'Retrieves one register (cash) shift by ID, with the same fields as ' +
+      `poster_finance_get_cash_shifts. ${cashShiftReadUnitsNote}`,
+    kind: 'read',
+    posterMethod: 'finance.getCashShift',
+    httpMethod: 'GET',
+    inputSchema: {
+      cash_shift_id: positiveInt.describe(
+        'Register shift ID (see poster_finance_get_cash_shifts).',
+      ),
+    },
+    buildRequest: (input) => ({ query: { cash_shift_id: input.cash_shift_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_get_cash_shift_transactions',
+    title: 'List register shift transactions',
+    description:
+      'Lists the cash movements inside one register shift: shift_tr_id, type ' +
+      `(${describeValueEnum(CASH_SHIFT_TRANSACTION_TYPE)}), tr_amount in minor currency units ` +
+      '(e.g. cents), user_id, comment, is_fiscal, and the edit/delete flags (edit and delete are ' +
+      '1 when the row has been superseded or removed -- an edited row stays in the list and points ' +
+      'at its predecessor through shift_tr_id_edit).',
+    kind: 'read',
+    posterMethod: 'finance.getCashShiftTransactions',
+    httpMethod: 'GET',
+    inputSchema: {
+      // Poster names this parameter `shift_id` on this endpoint alone; every sibling calls the same
+      // ID `cash_shift_id`. Kept as Poster spells it so the request is literally what its docs show.
+      shift_id: positiveInt.describe(
+        'Register shift ID (see poster_finance_get_cash_shifts). Poster names this parameter ' +
+          'shift_id here and cash_shift_id everywhere else -- it is the same ID.',
+      ),
+    },
+    buildRequest: (input) => ({ query: { shift_id: input.shift_id } }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_get_cash_shift_transaction',
+    title: 'Get a register shift transaction',
+    description:
+      'Retrieves one register-shift transaction by ID, with the same fields as ' +
+      'poster_finance_get_cash_shift_transactions (tr_amount in minor currency units). Poster ' +
+      'documents the parameter as cash_shift_transaction_id but its own request example sends ' +
+      'shift_id; the parameter table is followed here. Get the ID from ' +
+      'poster_finance_get_cash_shift_transactions.',
+    kind: 'read',
+    posterMethod: 'finance.getCashShiftTransaction',
+    httpMethod: 'GET',
+    inputSchema: {
+      cash_shift_transaction_id: positiveInt.describe(
+        'Register shift transaction ID (shift_tr_id from ' +
+          'poster_finance_get_cash_shift_transactions).',
+      ),
+    },
+    buildRequest: (input) => ({
+      query: { cash_shift_transaction_id: input.cash_shift_transaction_id },
+    }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_open_cash_shift',
+    title: 'Open a register shift',
+    description:
+      'Opens a register (cash) shift at a location and records the opening float. Only one shift ' +
+      'can be open per location at a time -- check poster_finance_get_cash_shifts for a shift with ' +
+      'no date_end before calling, since Poster rejects a second open rather than merging. ' +
+      '`amount` is in MAJOR currency units (e.g. 123.45), unlike the minor units the read tools ' +
+      'return. Returns the new cash_shift_id. is_fiscal=1 registers the opening on the fiscal ' +
+      'printer. The opening transaction this writes is one Poster will not let you update or ' +
+      'remove afterward, so a shift opened at the wrong location or with the wrong float is fixed ' +
+      'by closing it and opening a new one, not by editing. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'finance.openCashShift',
+    httpMethod: 'POST',
+    inputSchema: {
+      spot_id: positiveInt.describe('Location ID (see poster_access_get_spots).'),
+      user_id: positiveInt.describe(
+        'Employee ID opening the shift (see poster_access_get_employees).',
+      ),
+      amount: cashShiftAmount.describe(
+        'Opening float in the register, in MAJOR currency units (e.g. 123.45).',
+      ),
+      time: dateYmdHi
+        .optional()
+        .describe('Opening time, "YYYY-MM-DD HH:MM" (minutes, no seconds). Defaults to now.'),
+      is_fiscal: isFiscal.optional(),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_close_cash_shift',
+    title: 'Close a register shift',
+    description:
+      'Closes an open register (cash) shift with the counted closing amount. This finalizes the ' +
+      "shift's Z-report and cannot be undone through this API, so confirm the counted cash first " +
+      '-- `amount` is what was physically in the drawer, in MAJOR currency units (e.g. 234.56), ' +
+      'and any difference against poster_finance_get_cash_shift becomes the recorded discrepancy. ' +
+      'is_fiscal=1 registers the closing on the fiscal printer. Returns true. Requires ' +
+      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    // delete-kind despite being a "close": this finalizes the shift's Z-report irreversibly, and
+    // the closing transaction it writes is one Poster itself refuses to update or remove. Same
+    // call as poster_transactions_close_transaction, per CONTRIBUTING.md.
+    kind: 'delete',
+    posterMethod: 'finance.closeCashShift',
+    httpMethod: 'POST',
+    inputSchema: {
+      cash_shift_id: positiveInt.describe(
+        'Register shift ID to close (see poster_finance_get_cash_shifts).',
+      ),
+      user_id: positiveInt.describe(
+        'Employee ID closing the shift (see poster_access_get_employees).',
+      ),
+      amount: cashShiftAmount.describe(
+        'Counted amount in the register at closing, in MAJOR currency units (e.g. 234.56).',
+      ),
+      time: dateYmdHi.describe('Closing time, "YYYY-MM-DD HH:MM" (minutes, no seconds).'),
+      is_fiscal: isFiscal.optional(),
+      comment: z.string().max(2000).optional().describe('Shift comment.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_create_cash_shift_transaction',
+    title: 'Record a register shift transaction',
+    description:
+      'Records a cash movement in an open register shift: type_id 2 = income (cash in), ' +
+      '3 = expenditure (cash out), 4 = safe drop. Opening (1) and closing (5) transactions are ' +
+      'not creatable here -- use poster_finance_open_cash_shift / poster_finance_close_cash_shift. ' +
+      '`amount` is always positive and in MAJOR currency units (e.g. 499.99); the direction comes ' +
+      'from type_id, not from a sign. category_id (from poster_finance_get_categories) is ' +
+      'mandatory for types 2 and 3 when the location has a cash account attached, and Poster ' +
+      'enforces that server-side. Returns the new cash_shift_transaction_id. Requires ' +
+      'POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'finance.createCashShiftTransaction',
+    httpMethod: 'POST',
+    inputSchema: {
+      cash_shift_id: positiveInt.describe(
+        'Open register shift ID (see poster_finance_get_cash_shifts).',
+      ),
+      type_id: cashShiftTransactionType,
+      category_id: positiveInt
+        .optional()
+        .describe(
+          'Finance category ID (see poster_finance_get_categories). Required for type_id 2 and 3 ' +
+            'when a cash account is attached to the location.',
+        ),
+      user_id: positiveInt.describe('Employee ID (see poster_access_get_employees).'),
+      amount: cashShiftAmount.describe(
+        'Transaction amount, always positive, in MAJOR currency units (e.g. 499.99).',
+      ),
+      time: dateYmdHi.describe('Transaction time, "YYYY-MM-DD HH:MM" (minutes, no seconds).'),
+      is_fiscal: isFiscal.optional(),
+      comment: z.string().max(2000).optional().describe('Comment.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_update_cash_shift_transaction',
+    title: 'Update a register shift transaction',
+    description:
+      'Corrects an income, expenditure or safe-drop transaction in a register shift. Opening (1) ' +
+      'and closing (5) transactions cannot be updated. Every field except the ID keeps its ' +
+      'previous value when omitted, so pass only what changes. This is NOT idempotent: Poster ' +
+      'supersedes the old row and returns a NEW cash_shift_transaction_id, leaving the original ' +
+      'in poster_finance_get_cash_shift_transactions flagged edit=1 -- calling it twice writes two ' +
+      'corrections. `amount` is in MAJOR currency units. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'finance.updateCashShiftTransaction',
+    httpMethod: 'POST',
+    inputSchema: {
+      cash_shift_transaction_id: positiveInt.describe(
+        'Register shift transaction ID to update (shift_tr_id from ' +
+          'poster_finance_get_cash_shift_transactions).',
+      ),
+      type_id: cashShiftTransactionType.optional(),
+      category_id: positiveInt
+        .optional()
+        .describe('Finance category ID (see poster_finance_get_categories).'),
+      user_id: positiveInt.optional().describe('Employee ID (see poster_access_get_employees).'),
+      amount: cashShiftAmount
+        .optional()
+        .describe('Transaction amount, in MAJOR currency units (e.g. 499.99).'),
+      time: dateYmdHi
+        .optional()
+        .describe('Transaction time, "YYYY-MM-DD HH:MM" (minutes, no seconds).'),
+      is_fiscal: isFiscal.optional(),
+      comment: z.string().max(2000).optional().describe('Comment.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_remove_cash_shift_transaction',
+    title: 'Remove a register shift transaction',
+    description:
+      'Removes an income, expenditure or safe-drop transaction from a register shift; opening and ' +
+      'closing transactions cannot be removed. This changes the cash balance the shift reports, ' +
+      'so read poster_finance_get_cash_shift_transactions first to confirm the ID. Poster appears ' +
+      'to soft-delete (rows carry a `delete` flag) but that is not live-verified -- re-read the ' +
+      'list afterward rather than assuming the row is gone. Returns true. Requires ' +
+      'POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+    kind: 'delete',
+    posterMethod: 'finance.removeCashShiftTransaction',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      cash_shift_transaction_id: positiveInt.describe(
+        'Register shift transaction ID to remove (shift_tr_id from ' +
+          'poster_finance_get_cash_shift_transactions).',
+      ),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_get_account',
+    title: 'Get a finance account',
+    description:
+      'Retrieves one cash/bank/card account by ID: name, type, currency_id, currency_symbol, ' +
+      'currency_code_iso, percent_acquiring, balance and balance_start. Poster describes the two ' +
+      'balances only as "in currency" without naming the unit; their magnitudes match the minor ' +
+      'units (e.g. cents) the rest of these read endpoints return, but this is not live-verified ' +
+      '-- compare against a known balance before treating it as major units.',
+    kind: 'read',
+    posterMethod: 'finance.getAccount',
+    httpMethod: 'GET',
+    inputSchema: {
+      account_id: positiveInt.describe('Account ID (see poster_finance_get_accounts).'),
+      type: accountType
+        .optional()
+        .describe(
+          'Account type filter: 1 = non-cash, 2 = bank card, 3 = cash. Optional per Poster docs; ' +
+            'account_id already identifies the account.',
+        ),
+    },
+    buildRequest: (input) => ({ query: { account_id: input.account_id, type: input.type } }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_update_account',
+    title: 'Update a finance account',
+    description:
+      'Updates a cash/bank/card account. Call poster_finance_get_account first and pass every ' +
+      'field that should keep its current value back explicitly: whether Poster treats this as a ' +
+      'patch or as the new full state is not verified, and if it is full-state, omitting ' +
+      'currency_id or type would rewrite them. balance_start is the opening balance in MAJOR ' +
+      'currency units and changing it restates every balance derived from it. Returns the account ' +
+      'ID. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'finance.updateAccount',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      account_id: positiveInt.describe('Account ID to update (see poster_finance_get_accounts).'),
+      account_name: z.string().min(1).max(255).optional().describe('Account name.'),
+      currency_id: currencyId.optional(),
+      type: accountType.optional(),
+      balance_start: z
+        .preprocess(numericStringOnly, z.number())
+        .optional()
+        .describe('Opening balance in MAJOR currency units, at the time the account was created.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_update_category',
+    title: 'Update a finance category',
+    description:
+      'Updates a financial transaction category (income/expense bucket). Call ' +
+      'poster_finance_get_categories first and pass every field that should keep its current value ' +
+      'back explicitly: whether Poster treats this as a patch or as the new full state is not ' +
+      'verified, and if it is full-state, omitting operations_in/operations_out would stop the ' +
+      'category accepting the transaction direction it accepts today. Existing transactions keep ' +
+      'pointing at this category. Returns the category ID. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'finance.updateCategory',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      category_id: positiveInt.describe(
+        'Category ID to update (see poster_finance_get_categories).',
+      ),
+      category_name: z.string().min(1).max(255).optional().describe('Category name.'),
+      category_parent: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('Parent category ID; 0 puts the category at the top level.'),
+      operations_in: zeroOrOne
+        .optional()
+        .describe('Whether income transactions are valid: 0 = no, 1 = yes.'),
+      operations_out: zeroOrOne
+        .optional()
+        .describe('Whether expenditure transactions are valid: 0 = no, 1 = yes.'),
+      visible_pnl: zeroOrOne.optional().describe('Show in the P&L report: 0 = no, 1 = yes.'),
+      pnl_group: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .max(4)
+        .optional()
+        .describe(
+          'P&L group: 0 = none, 1 = income, 2 = cost, 3 = selfcost, 4 = profit after tax. Poster ' +
+            'constrains this by the operations flags: 0 when neither is valid, 1 for income only, ' +
+            '2 when both are, and 2/3/4 for expenditure only.',
+        ),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_update_transaction',
+    title: 'Update a finance transaction',
+    description:
+      'Updates an existing financial ledger entry (Poster names the method plural, ' +
+      'finance.updateTransactions, but it edits the single transaction_id -- the same naming ' +
+      'quirk poster_finance_create_transaction wraps). type 0 (expenditure) uses account_from + ' +
+      'amount_from; type 1 (income) uses account_to + amount_to; type 2 (transfer) uses all four. ' +
+      'Amounts are in MAJOR currency units, while poster_finance_get_transaction returns them in ' +
+      'minor units -- do not round-trip a read value straight back in. Which fields a given type ' +
+      'needs is enforced by Poster server-side, not by this schema; pass the whole transaction ' +
+      'back rather than a partial patch, as full-state vs patch semantics here are unverified. ' +
+      'Returns the transaction ID. Requires POSTER_ALLOW_WRITE=true.',
+    kind: 'write',
+    posterMethod: 'finance.updateTransactions',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      transaction_id: positiveInt.describe(
+        'Transaction ID to update (see poster_finance_get_transactions).',
+      ),
+      type: z
+        .union([z.literal(0), z.literal(1), z.literal(2)])
+        .describe('0 = expenditure, 1 = income, 2 = transfer between own accounts.'),
+      category: positiveInt.describe('Finance category ID (see poster_finance_get_categories).'),
+      // Required rather than optional: Poster's table lists it unmarked, and if this endpoint is
+      // full-state, an omitted date is the difference between a corrected entry and one silently
+      // re-dated -- which moves money between reporting periods.
+      date: updateTransactionDate,
+      account_from: positiveInt
+        .optional()
+        .describe('Source account ID. Used by expenditures (type 0) and transfers (type 2).'),
+      amount_from: z.coerce
+        .number()
+        .positive()
+        .optional()
+        .describe('Amount leaving account_from, in MAJOR currency units.'),
+      account_to: positiveInt
+        .optional()
+        .describe('Destination account ID. Used by income (type 1) and transfers (type 2).'),
+      amount_to: z.coerce
+        .number()
+        .positive()
+        .optional()
+        .describe('Amount entering account_to, in MAJOR currency units.'),
+      user_id: positiveInt.optional().describe('Employee ID to attribute the entry to.'),
+      comment: z.string().max(2000).optional().describe('Commentary on the transaction.'),
+      agreement_date: updateTransactionDate
+        .optional()
+        .describe('Optional agreement date, same format ambiguity as `date`.'),
+    },
+    buildRequest: (input) => ({ body: input }),
+  }),
+
+  defineTool({
+    name: 'poster_finance_get_report',
+    title: 'Get the finance category report',
+    description:
+      'Returns income and expense totals per finance category, bucketed into periods (months by ' +
+      'default). The response has `periods` (title plus unix-timestamp start/end) and `categories` ' +
+      'keyed by category_id, each carrying `amounts` -- period title to amount in MINOR currency ' +
+      'units (e.g. cents) -- plus the category tree fields (parent_id, level, left, right), its ' +
+      'transaction count for the period, and its `delete` flag. Defaults to the last month, all ' +
+      'accounts.',
+    kind: 'read',
+    posterMethod: 'finance.getReport',
+    httpMethod: 'GET',
+    inputSchema: {
+      date_from: dateYmdCompact.optional().describe('Start date, YYYYMMDD, inclusive.'),
+      date_to: dateYmdCompact.optional().describe('End date, YYYYMMDD, inclusive.'),
+      account_id: positiveInt
+        .optional()
+        .describe('Restrict to one account (see poster_finance_get_accounts). Omit for all.'),
+      period: numericEnumSchema(
+        [1, 2, 3, 4, 5],
+        'Bucket size: 1 = years, 2 = quarters, 3 = months (default), 4 = weeks, 5 = days.',
+      ).optional(),
+    },
+    // Poster wants camelCase dateFrom/dateTo here, as on the other finance list endpoints.
+    buildRequest: (input) => ({
+      query: {
+        dateFrom: input.date_from,
+        dateTo: input.date_to,
+        account_id: input.account_id,
+        period: input.period,
+      },
+    }),
   }),
 ];

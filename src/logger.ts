@@ -3,7 +3,9 @@
  * JSON-RPC stream -- writing anything else there would corrupt it.
  */
 
-const SECRET_KEY_PATTERN = /token|secret|password|authoriz/i;
+// `pass`/`pin` are matched as whole word-ish segments (not preceded/followed by a letter) so
+// `pos_pass` and `pin` are caught while `compass`, `bypass`, and `passed` are not.
+const SECRET_KEY_PATTERN = /token|secret|password|authoriz|(?<![a-z])(pass|pin)(?![a-z])/i;
 
 /** Masks a Poster access token, keeping only the account-number prefix for correlation. */
 export function redactToken(token: string): string {

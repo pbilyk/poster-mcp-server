@@ -14,13 +14,34 @@ const API_BASE = 'https://joinposter.com/api/';
 /** Poster method names are always `namespace.verb`, e.g. "menu.getProducts". */
 const METHOD_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*$/;
 
+/**
+ * Poster's newer endpoints are REST paths ("storage/butcheries/3", "orders") rather than
+ * `namespace.verb`, and a tool builds one per call from its own validated input. That makes the
+ * path the thing deciding where the request goes -- a trust boundary, not a formatting rule -- so
+ * every segment is checked against an allowlist of unreserved characters rather than blocklisting
+ * the known tricks. Traversal (`..`, `%2e%2e`), a leading `/`, protocol-relative `//host`, `://`,
+ * a userinfo `@`, a `?` or `#`, a backslash, whitespace and a null byte each contain a character
+ * no segment is allowed to hold, so all of them are rejected by construction.
+ */
+const PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function isSafePath(path: string): boolean {
+  // '' and any leading/trailing/doubled slash yield an empty segment, which the pattern rejects.
+  return path.split('/').every((segment) => PATH_SEGMENT_PATTERN.test(segment));
+}
+
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 export type QueryValue = string | number | boolean | undefined;
 
 export interface PosterCallOptions {
-  /** Poster API method, e.g. "menu.getProducts". */
+  /** Poster API method, e.g. "menu.getProducts". Always used for logging, even when `path` is set. */
   method: string;
+  /**
+   * REST path relative to the API base, e.g. "storage/butcheries/3", for the endpoints Poster
+   * exposes that way. Replaces `method` in the URL when present; `method` stays the logical name.
+   */
+  path?: string;
   httpMethod: HttpMethod;
   query?: Record<string, QueryValue>;
   /** JSON body for POST/PUT requests. */
@@ -53,6 +74,11 @@ export class PosterClient {
   async call<T>(options: PosterCallOptions): Promise<T> {
     if (!METHOD_NAME_PATTERN.test(options.method)) {
       throw new Error(`Refusing to call malformed Poster method name: ${options.method}`);
+    }
+    // Checked here, not only where a tool builds it: a tool that gets its path wrong must not be
+    // able to steer the request anywhere, so this is the single gate every call passes through.
+    if (options.path !== undefined && !isSafePath(options.path)) {
+      throw new Error(`Refusing to call malformed Poster API path: ${options.path}`);
     }
 
     const release = await this.semaphore.acquire();
@@ -105,7 +131,12 @@ export class PosterClient {
   }
 
   private async attempt<T>(options: PosterCallOptions): Promise<T> {
-    const url = new URL(options.method, API_BASE);
+    const url = new URL(options.path ?? options.method, API_BASE);
+    // Belt and braces behind the segment allowlist: whatever URL resolution produced, it has to
+    // still sit under the fixed API base or the request does not go out at all.
+    if (!url.href.startsWith(API_BASE)) {
+      throw new Error(`Refusing to call a URL outside ${API_BASE}: ${url.href}`);
+    }
     url.searchParams.set('token', this.config.posterApiToken);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) {

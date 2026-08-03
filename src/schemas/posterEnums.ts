@@ -280,3 +280,17 @@ export function entityTypeSchema(
     `${describeEntityEnum(source)}.${extraNote ? ` ${extraNote}` : ''}`,
   );
 }
+
+/**
+ * The `ValueEnum` counterpart of `entityTypeSchema`, for Poster's non-entity value enums, so the
+ * validated integers and the description text come from one declaration.
+ */
+export function valueEnumSchema(
+  source: ValueEnum,
+  note?: string,
+): z.ZodType<number, z.ZodTypeDef, unknown> {
+  return numericEnumSchema(
+    Object.keys(source).map(Number),
+    `${describeValueEnum(source)}.${note ? ` ${note}` : ''}`,
+  );
+}
