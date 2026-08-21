@@ -108,6 +108,31 @@ function recoverIntoCategorySchema(kind: 'product' | 'dish') {
   };
 }
 
+/**
+ * Shared by the product/dish create+update tools. Poster does not document either parameter on
+ * these four endpoints (only the recover endpoints mention tax_id), but live testing on
+ * 2026-08-21 (create -> read-back -> update -> read-back) showed all four accept and persist
+ * both, and that an update omitting them leaves the stored values unchanged.
+ */
+const taxFiscalFields = {
+  tax_id: positiveInt
+    .optional()
+    .describe(
+      'Tax group ID (see poster_finance_get_taxes). Poster does not document this parameter on ' +
+        'this endpoint, but it is live-verified to persist (2026-08-21). Omitting it leaves the ' +
+        'stored value unchanged (also live-verified).',
+    ),
+  fiscal_code: z
+    .string()
+    .regex(/^\d{1,15}$/)
+    .optional()
+    .describe(
+      'УКТЗЕД commodity code (digits only) used for Ukrainian fiscalization, e.g. via Checkbox. ' +
+        'Poster does not document this parameter on this endpoint, but it is live-verified to ' +
+        'persist (2026-08-21). Omitting it leaves the stored value unchanged (also live-verified).',
+    ),
+};
+
 export const menuTools = [
   defineTool({
     name: 'poster_menu_get_categories',
@@ -292,8 +317,9 @@ export const menuTools = [
       'workshop is mandatory on cafe-type accounts; product_code applies to store-type accounts ' +
       'only. Products with modifiers or per-location prices are not supported by this tool (they ' +
       "use Poster's indexed-key body encoding) -- create those in the Poster admin instead; " +
-      'modifications is always sent as 0. Requires POSTER_ALLOW_WRITE=true. Returns the new ' +
-      'product ID.',
+      'modifications is always sent as 0. Can also set tax_id and fiscal_code (УКТЗЕД) -- see ' +
+      'those fields for the live-verified caveats. Requires POSTER_ALLOW_WRITE=true. Returns the ' +
+      'new product ID.',
     kind: 'write',
     posterMethod: 'menu.createProduct',
     httpMethod: 'POST',
@@ -334,6 +360,7 @@ export const menuTools = [
         .union([z.literal(0), z.literal(1)])
         .optional()
         .describe('Visible on the register: 0 = no, 1 = yes.'),
+      ...taxFiscalFields,
     },
     buildRequest: (input) => ({ body: { ...input, modifications: 0 } }),
   }),
@@ -367,8 +394,9 @@ export const menuTools = [
       'a product that has modifiers (poster_menu_get_product returns a non-empty modifications ' +
       "array) is expected to strip them, because per-modifier bodies use Poster's indexed-key " +
       'encoding (modificator_id[0], price[0][1]) that this tool does not build. Edit ' +
-      'modifier-bearing products in the Poster admin instead. Returns the updated product ID. ' +
-      'Requires POSTER_ALLOW_WRITE=true.',
+      'modifier-bearing products in the Poster admin instead. Can also set tax_id and fiscal_code ' +
+      '(УКТЗЕД), and omitting them preserves the stored values -- see those fields for the ' +
+      'live-verified caveats. Returns the updated product ID. Requires POSTER_ALLOW_WRITE=true.',
     kind: 'write',
     posterMethod: 'menu.updateProduct',
     httpMethod: 'POST',
@@ -434,6 +462,7 @@ export const menuTools = [
           'Visibility on the register: 0 = hidden, 1 = visible. Per Poster, the per-spot map form ' +
             '(e.g. {"1": 1, "2": 0}) applies only when different_spots_prices is 1.',
         ),
+      ...taxFiscalFields,
     },
     buildRequest: (input) => {
       const { product_id, ...rest } = input;
@@ -469,8 +498,9 @@ export const menuTools = [
       'objects keyed by spot_id (e.g. {"1": 5500}); the price unit is documented inconsistently ' +
       'by Poster (their example looks like major units, but its own product endpoints use minor ' +
       'units) and is not yet live-verified -- create one test dish and check the admin UI before ' +
-      'bulk use. Modifier groups are not supported by this tool. Requires POSTER_ALLOW_WRITE=true. ' +
-      'Returns the new dish ID.',
+      'bulk use. Modifier groups are not supported by this tool. Can also set tax_id and ' +
+      'fiscal_code (УКТЗЕД) -- see those fields for the live-verified caveats. Requires ' +
+      'POSTER_ALLOW_WRITE=true. Returns the new dish ID.',
     kind: 'write',
     posterMethod: 'menu.createDish',
     httpMethod: 'POST',
@@ -514,6 +544,7 @@ export const menuTools = [
         .max(200)
         .optional()
         .describe('Tech-card ingredient list.'),
+      ...taxFiscalFields,
     },
     buildRequest: (input) => {
       const { ingredients, ...rest } = input;
@@ -565,8 +596,10 @@ export const menuTools = [
       'inconsistently by Poster (its example looks like major units, while its own product ' +
       'endpoints use minor units) and is not live-verified here -- change one dish and check the ' +
       'admin UI before bulk use. Modifier groups are not supported by this tool and are left out ' +
-      'of the body entirely. Returns the updated dish ID; call poster_menu_get_product afterward ' +
-      'to confirm the recalculated cost. Requires POSTER_ALLOW_WRITE=true.',
+      'of the body entirely. Can also set tax_id and fiscal_code (УКТЗЕД), and omitting them ' +
+      'preserves the stored values -- see those fields for the live-verified caveats. Returns the ' +
+      'updated dish ID; call poster_menu_get_product afterward to confirm the recalculated cost. ' +
+      'Requires POSTER_ALLOW_WRITE=true.',
     kind: 'write',
     posterMethod: 'menu.updateDish',
     httpMethod: 'POST',
@@ -637,6 +670,7 @@ export const menuTools = [
           "The dish's complete current tech card from poster_menu_get_product, passed back " +
             'verbatim unless the recipe is what is changing.',
         ),
+      ...taxFiscalFields,
     },
     buildRequest: (input) => {
       const { product_id, ingredients, ...rest } = input;
