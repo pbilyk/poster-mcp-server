@@ -248,6 +248,57 @@ describe('poster_menu_update_ingredient', () => {
   });
 });
 
+// Poster does not document tax_id/fiscal_code on these four endpoints, but live testing
+// (2026-08-21) shows all four accept and persist both, and omitting them preserves stored values.
+describe('tax_id + fiscal_code on product/dish create+update', () => {
+  const cases: Record<string, Record<string, unknown>> = {
+    poster_menu_create_product: { product_name: 'Cola', menu_category_id: 3 },
+    poster_menu_update_product: {
+      product_id: 142,
+      product_name: 'Cola',
+      menu_category_id: 3,
+      different_spots_prices: 0,
+    },
+    poster_menu_create_dish: { product_name: 'Soup', menu_category_id: 3 },
+    poster_menu_update_dish: {
+      product_id: 171,
+      product_name: 'Soup',
+      menu_category_id: 3,
+      workshop: 2,
+      weight_flag: 0,
+      different_spots_prices: 0,
+      product_color: 'red',
+      nodiscount: 0,
+      ingredients: [{ ingredient_id: 815, type: 1, brutto: 3, netto: 3 }],
+    },
+  };
+
+  for (const [name, base] of Object.entries(cases)) {
+    it(`${name} passes both through when given, and omits both when omitted`, () => {
+      const tool = find(name);
+      const schema = z.object(tool.inputSchema);
+
+      const body = tool.buildRequest(
+        schema.parse({ ...base, tax_id: 1, fiscal_code: '2202100000' }),
+      ).body as Record<string, unknown>;
+      expect(body.tax_id).toBe(1);
+      expect(body.fiscal_code).toBe('2202100000');
+
+      const bare = tool.buildRequest(schema.parse(base)).body as Record<string, unknown>;
+      expect(bare).not.toHaveProperty('tax_id');
+      expect(bare).not.toHaveProperty('fiscal_code');
+    });
+  }
+
+  // All four tools spread the same taxFiscalFields const, so one tool covers the regex.
+  it('rejects a non-digit or overlong fiscal_code', () => {
+    const schema = z.object(find('poster_menu_create_product').inputSchema);
+    const base = cases.poster_menu_create_product;
+    expect(() => schema.parse({ ...base, fiscal_code: '22ABC' })).toThrow();
+    expect(() => schema.parse({ ...base, fiscal_code: '1'.repeat(16) })).toThrow();
+  });
+});
+
 describe('menu recover tools', () => {
   it('recovers a product and a dish, both requiring a destination category', () => {
     for (const [name, method] of [
