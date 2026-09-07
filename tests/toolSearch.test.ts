@@ -107,11 +107,30 @@ function textOf(result: unknown): string {
   return (result as { content: { text: string }[] }).content[0]!.text;
 }
 
+/** Compact search output: the default, one two-line block per hit. */
+async function searchText(
+  handlers: Map<string, (input: unknown) => Promise<unknown>>,
+  input: { query: string; limit?: number },
+): Promise<string> {
+  return textOf(await handlers.get('poster_search_tools')!(input));
+}
+
+/** The names a compact search returned, in the order it ranked them. */
+async function searchNames(
+  handlers: Map<string, (input: unknown) => Promise<unknown>>,
+  input: { query: string; limit?: number },
+): Promise<string[]> {
+  const text = await searchText(handlers, input);
+  return [...text.matchAll(/^(poster_\w+) \[/gm)].map((match) => match[1]!);
+}
+
 async function search(
   handlers: Map<string, (input: unknown) => Promise<unknown>>,
   input: { query: string; limit?: number },
 ): Promise<SearchHit[]> {
-  return JSON.parse(textOf(await handlers.get('poster_search_tools')!(input))) as SearchHit[];
+  return JSON.parse(
+    textOf(await handlers.get('poster_search_tools')!({ ...input, detail: 'full' })),
+  ) as SearchHit[];
 }
 
 describe('registerToolSearch', () => {
@@ -159,9 +178,7 @@ describe('registerToolSearch', () => {
     const { client } = fakeClient();
     registerToolSearch(server, client, baseConfig(), allTools);
 
-    const hits = await search(handlers, { query: 'products' });
-
-    expect(hits.map((h) => h.name)).toEqual([
+    expect(await searchNames(handlers, { query: 'products' })).toEqual([
       'poster_menu_get_products',
       'poster_storage_get_leftovers',
     ]);
@@ -183,15 +200,12 @@ describe('registerToolSearch', () => {
       baseConfig({ allowWrite: true, allowDelete: true }),
       allTools,
     );
-    const hits = await search(open.handlers, { query: 'customer' });
+    const hits = await searchNames(open.handlers, { query: 'customer' });
 
-    expect(hits.map((h) => h.name).sort()).toEqual([
-      'poster_clients_create_client',
-      'poster_clients_remove_client',
-    ]);
+    expect(hits.sort()).toEqual(['poster_clients_create_client', 'poster_clients_remove_client']);
   });
 
-  it('returns a usable JSON Schema for the matched tool, not just its name', async () => {
+  it('returns a usable JSON Schema for the matched tool on detail: "full"', async () => {
     const { server, handlers } = fakeServer();
     const { client } = fakeClient();
     registerToolSearch(server, client, baseConfig(), allTools);
@@ -224,6 +238,9 @@ describe('registerToolSearch', () => {
     const { client } = fakeClient();
     registerToolSearch(server, client, baseConfig(), allTools);
 
+    expect(await searchNames(handlers, { query: 'products', limit: 1 })).toEqual([
+      'poster_menu_get_products',
+    ]);
     expect(await search(handlers, { query: 'products', limit: 1 })).toHaveLength(1);
   });
 
@@ -243,7 +260,7 @@ describe('registerToolSearch', () => {
       httpMethod: 'GET',
       query: { product_id: 7, limit: 50 },
     });
-    expect(textOf(result)).toBe(JSON.stringify({ product_id: 7 }, null, 2));
+    expect(textOf(result)).toBe('{"product_id":7}');
   });
 
   it('rejects arguments of the wrong shape with the failing paths spelled out', async () => {
@@ -276,14 +293,14 @@ describe('registerToolSearch', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it('refuses an unknown tool name and points back at search', async () => {
+  it('refuses an unknown tool name and points back at search when nothing is close', async () => {
     const { server, handlers } = fakeServer();
     const { client, call } = fakeClient();
     registerToolSearch(server, client, baseConfig(), allTools);
 
-    const result = (await handlers.get('poster_call_tool')!({
-      name: 'poster_menu_get_nothing',
-    })) as { isError?: boolean };
+    const result = (await handlers.get('poster_call_tool')!({ name: 'zzz' })) as {
+      isError?: boolean;
+    };
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('poster_search_tools');
@@ -382,5 +399,165 @@ describe('registerToolSearch', () => {
 
     expect(read).toMatchObject({ kind: 'read', callWith: 'poster_call_tool' });
     expect(write).toMatchObject({ kind: 'write', callWith: 'poster_call_write_tool' });
+
+    // Compact hits carry the same split as a `[kind]` tag the description maps to a dispatcher.
+    expect(await searchText(handlers, { query: 'customer', limit: 1 })).toContain(
+      'poster_clients_create_client [write]',
+    );
+  });
+
+  it('answers with a signature line instead of a schema by default, at a fraction of the size', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const compact = await searchText(handlers, { query: 'products' });
+    const full = textOf(
+      await handlers.get('poster_search_tools')!({ query: 'products', detail: 'full' }),
+    );
+
+    // `limit` has a default, so it is optional to the caller; `storage_id` is not.
+    expect(compact).toContain('product_id:int, limit:num');
+    expect(compact).toContain('storage_id!:num');
+    expect(compact).not.toContain('inputSchema');
+    expect(compact.length).toBeLessThan(full.length / 2);
+  });
+
+  it('reports how many matches it left behind, so a narrow limit is visible', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    expect(await searchText(handlers, { query: 'products', limit: 1 })).toContain(
+      '1/2 matches for "products". Raise "limit" for more.',
+    );
+    expect(await searchText(handlers, { query: 'products' })).not.toContain('Raise "limit"');
+  });
+
+  it('answers a failed validation with the signature and the failing field own schema', async () => {
+    const { server, handlers } = fakeServer();
+    const { client, call } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const result = (await handlers.get('poster_call_tool')!({
+      name: 'poster_storage_get_leftovers',
+      arguments: { storage_id: 'not-a-number' },
+    })) as { isError?: boolean };
+
+    // No round-trip back through search: the shape and the offending field come back together.
+    expect(textOf(result)).toContain('Signature: storage_id!:num');
+    expect(textOf(result)).toContain('storage_id: {"type":"number"}');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('names the nearest callable tools when a name is close but wrong', async () => {
+    const { server, handlers } = fakeServer();
+    const { client, call } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const result = (await handlers.get('poster_call_tool')!({
+      name: 'poster_menu_get_product_list',
+    })) as { isError?: boolean };
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('Closest: poster_menu_get_products');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('keeps only the requested fields of a wide response when asked', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient(() =>
+      Promise.resolve([
+        { product_id: 1, product_name: 'Latte', cost: 900, spots: [{ price: 1 }] },
+        { product_id: 2, product_name: 'Bun', cost: 300, spots: [{ price: 2 }] },
+      ]),
+    );
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const result = await handlers.get('poster_call_tool')!({
+      name: 'poster_menu_get_products',
+      fields: ['product_id', 'product_name'],
+    });
+
+    expect(JSON.parse(textOf(result))).toEqual([
+      { product_id: 1, product_name: 'Latte' },
+      { product_id: 2, product_name: 'Bun' },
+    ]);
+  });
+
+  it('refuses a projection that matches nothing, naming the keys that do exist', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient(() => Promise.resolve([{ product_id: 1, cost: 900 }]));
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const result = (await handlers.get('poster_call_tool')!({
+      name: 'poster_menu_get_products',
+      fields: ['name'],
+    })) as { isError?: boolean };
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('Available keys: product_id, cost');
+  });
+
+  it('resolves a Ukrainian query into the language the catalog is written in', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const text = await searchText(handlers, { query: 'залишки' });
+
+    expect(await searchNames(handlers, { query: 'залишки' })).toEqual([
+      'poster_storage_get_leftovers',
+    ]);
+    // What it actually searched for, so a wrong glossary hit is visible instead of mysterious.
+    expect(text).toContain('(searched: leftover, stock)');
+  });
+
+  it('names the Ukrainian words it could not resolve when nothing matched', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const text = await searchText(handlers, { query: 'борщ рецепт' });
+
+    expect(text).toContain('No Poster tool matched');
+    expect(text).toContain('борщ, рецепт');
+  });
+
+  it('ranks the rare word above one that half the catalog shares', async () => {
+    // Both hits match in their name, so only rarity can separate them: "order" is in every
+    // other tool here and says almost nothing, "leftovers" is in one and says everything.
+    const crowd = Array.from({ length: 8 }, (_, index) =>
+      defineTool({
+        name: `poster_transactions_get_order_${index}`,
+        title: 'Get one order',
+        description: 'Retrieves one order',
+        kind: 'read',
+        posterMethod: 'transactions.getOrder',
+        httpMethod: 'GET',
+        inputSchema: {},
+        buildRequest: () => ({}),
+      }),
+    );
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), [...crowd, describedTool]);
+
+    const [first] = await searchNames(handlers, { query: 'order leftovers' });
+
+    expect(first).toBe('poster_storage_get_leftovers');
+  });
+
+  it('leaves the response untouched when no fields are named', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient(() => Promise.resolve([{ product_id: 1, cost: 900 }]));
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const result = await handlers.get('poster_call_tool')!({
+      name: 'poster_menu_get_products',
+      fields: [],
+    });
+
+    expect(textOf(result)).toBe('[{"product_id":1,"cost":900}]');
   });
 });
