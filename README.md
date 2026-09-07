@@ -101,6 +101,16 @@ otherwise spend a large chunk of its context window on schemas it will never cal
 Responses are serialized without indentation, in this mode and in flat mode alike: no client
 renders tool output as a document, so pretty-printing is pure context cost.
 
+The catalog is indexed in English, so `poster_search_tools` asks the model to translate the
+intent before searching. As a fallback, a Ukrainian query is resolved through a glossary of
+domain stems before scoring (`історія чека` → `histor`, `check`, `transaction`, `order`,
+`receipt`), and the result header names the English terms it actually searched for, so a wrong
+glossary hit is visible rather than mysterious; words the glossary doesn't cover are listed back
+when nothing matched. Alternatives from one word count once, at the best-matching one, and each
+term is weighted by how rare it is in the catalog — a word shared by a third of the tools no
+longer outranks the specific one beside it. Add a stem in
+[`src/tools/queryTerms.ts`](./src/tools/queryTerms.ts) when a real query misses.
+
 Writes get their own tool name because MCP clients match permission rules on **tool name** and
 cannot look at arguments — behind a single `poster_call_tool`, "confirm every write" would mean
 confirming every read too. To be asked before anything is written, in `.claude/settings.json`:

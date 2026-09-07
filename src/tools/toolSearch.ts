@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { Config } from '../config.js';
 import type { PosterClient } from '../posterClient.js';
+import { expandQuery } from './queryTerms.js';
 import { createToolExecutor, isToolEnabled } from './registry.js';
 import { compactSignature, propertySchema, summarize } from './toolSignature.js';
 import type { ErasedToolDefinition, ToolKind } from './types.js';
@@ -44,39 +45,64 @@ function namespaceOf(def: ErasedToolDefinition): string {
   return def.posterMethod.split('.')[0]!.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }
 
-function tokenize(query: string): string[] {
-  return query
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 0);
-}
-
-function score(def: ErasedToolDefinition, tokens: readonly string[]): number {
-  const name = def.name.toLowerCase();
-  const title = def.title.toLowerCase();
-  const description = def.description.toLowerCase();
-
-  let total = 0;
-  for (const token of tokens) {
-    if (name.includes(token)) total += 3;
-    if (title.includes(token)) total += 2;
-    if (description.includes(token)) total += 1;
-  }
-  return total;
-}
-
-function rank(
-  searchable: readonly ErasedToolDefinition[],
-  tokens: readonly string[],
-): ErasedToolDefinition[] {
+/**
+ * Where a term matched, weighted: the name is the strongest signal that a tool is the one being
+ * asked for, the description the weakest.
+ */
+function termScore(def: ErasedToolDefinition, term: string): number {
   return (
+    (def.name.toLowerCase().includes(term) ? 3 : 0) +
+    (def.title.toLowerCase().includes(term) ? 2 : 0) +
+    (def.description.toLowerCase().includes(term) ? 1 : 0)
+  );
+}
+
+/**
+ * Ranks the catalog against one expanded query (see `expandQuery`). Two rules beyond where a
+ * term matched:
+ *
+ * - A query word counts once, at its best-matching alternative. A Ukrainian word that could mean
+ *   three English things is one word's worth of evidence, not three.
+ * - A term is weighted by how rare it is in the catalog. "transaction" appears in a third of the
+ *   tools and barely narrows anything; "leftover" or "average" points at a handful. Without this,
+ *   a broad word drowns out the specific one next to it -- "середній чек" ranked every tool with
+ *   `transaction` in its name above the one report that actually has an average check.
+ *
+ * The corpus is fixed for the life of the process, so document frequencies are computed once per
+ * term and kept.
+ */
+function createRanker(
+  searchable: readonly ErasedToolDefinition[],
+): (groups: readonly string[][]) => ErasedToolDefinition[] {
+  const corpus = searchable.map((def) =>
+    `${def.name} ${def.title} ${def.description}`.toLowerCase(),
+  );
+  const weights = new Map<string, number>();
+
+  const weightOf = (term: string): number => {
+    const cached = weights.get(term);
+    if (cached !== undefined) return cached;
+    const matches = corpus.reduce((total, text) => total + (text.includes(term) ? 1 : 0), 0);
+    const weight = Math.log(1 + searchable.length / (1 + matches));
+    weights.set(term, weight);
+    return weight;
+  };
+
+  const score = (def: ErasedToolDefinition, groups: readonly string[][]): number => {
+    let total = 0;
+    for (const group of groups) {
+      total += Math.max(...group.map((term) => termScore(def, term) * weightOf(term)), 0);
+    }
+    return total;
+  };
+
+  return (groups) =>
     searchable
-      .map((def) => ({ def, score: score(def, tokens) }))
+      .map((def) => ({ def, score: score(def, groups) }))
       .filter((hit) => hit.score > 0)
       // Name tie-break only so the same query never returns two different orderings.
       .sort((a, b) => b.score - a.score || a.def.name.localeCompare(b.def.name))
-      .map((hit) => hit.def)
-  );
+      .map((hit) => hit.def);
 }
 
 /**
@@ -180,6 +206,7 @@ export function registerToolSearch(
   const byName = new Map(searchable.map((def) => [def.name, def]));
   const reads = searchable.filter((def) => def.kind === 'read');
   const namespaces = [...new Set(searchable.map(namespaceOf))].sort().join(', ');
+  const rank = createRanker(searchable);
 
   server.registerTool(
     'poster_search_tools',
@@ -198,7 +225,9 @@ export function registerToolSearch(
         '"!" on the name means required, "--" means the tool takes none, and a nested shape ' +
         'appears inline ({a!:int, b:str}[]). That signature is enough to build almost any call; ' +
         'ask for detail:"full" to get whole descriptions and JSON Schemas instead. Skip the ' +
-        `search entirely when you already know the tool name. Namespaces: ${namespaces}.`,
+        'search entirely when you already know the tool name. The catalog is indexed in English, ' +
+        'so translate the intent before searching; common Ukrainian domain words (чек, залишки, ' +
+        `постачання) are mapped to it as a fallback. Namespaces: ${namespaces}.`,
       inputSchema: {
         query: z
           .string()
@@ -232,13 +261,19 @@ export function registerToolSearch(
     },
     ({ query, limit, detail }) => {
       const mode = detail ?? 'compact';
-      const ranked = rank(searchable, tokenize(query));
+      const { groups, translated, unresolved } = expandQuery(query);
+      const ranked = rank(groups);
       const hits = ranked.slice(0, limit ?? DEFAULT_LIMIT[mode]);
 
       if (hits.length === 0) {
+        // Naming the words that carried no meaning here is the difference between "search again,
+        // differently" and a second identical dead query.
         return textResult(
-          `No Poster tool matched "${query}". Try a single plain-English keyword, or a ` +
-            `namespace: ${namespaces}.`,
+          `No Poster tool matched "${query}".` +
+            (unresolved.length > 0
+              ? ` Not in the Ukrainian glossary, and the catalog itself is English: ${unresolved.join(', ')}.`
+              : '') +
+            ` Try a single plain-English keyword, or a namespace: ${namespaces}.`,
         );
       }
 
@@ -250,7 +285,11 @@ export function registerToolSearch(
       // the escape hatch is repeated here rather than left to the tool description because a
       // signature is a lossy rendering -- it has to be visible at the moment it falls short.
       const header =
-        `${hits.length}/${ranked.length} matches for "${query}".` +
+        `${hits.length}/${ranked.length} matches for "${query}"` +
+        // What a Ukrainian query actually searched for, so a bad glossary hit is visible rather
+        // than mysterious -- the model can re-search in English instead of trusting the ranking.
+        (translated.length > 0 ? ` (searched: ${translated.join(', ')})` : '') +
+        '.' +
         (hits.length < ranked.length ? ' Raise "limit" for more.' : '') +
         ' Whole schema: detail:"full".';
 
@@ -277,7 +316,7 @@ export function registerToolSearch(
       // unrecognized name gets no hint about which of the two it was -- only the nearest
       // callable names, so a near-miss costs one retry instead of a search round-trip.
       const disabled = definitions.find((candidate) => candidate.name === name);
-      const nearest = rank(searchable, tokenize(name)).slice(0, 3);
+      const nearest = rank(expandQuery(name).groups).slice(0, 3);
       return textResult(
         disabled
           ? `Tool "${name}" is a ${disabled.kind} tool and is disabled on this server. Set ` +

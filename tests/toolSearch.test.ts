@@ -499,6 +499,55 @@ describe('registerToolSearch', () => {
     expect(textOf(result)).toContain('Available keys: product_id, cost');
   });
 
+  it('resolves a Ukrainian query into the language the catalog is written in', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const text = await searchText(handlers, { query: 'залишки' });
+
+    expect(await searchNames(handlers, { query: 'залишки' })).toEqual([
+      'poster_storage_get_leftovers',
+    ]);
+    // What it actually searched for, so a wrong glossary hit is visible instead of mysterious.
+    expect(text).toContain('(searched: leftover, stock)');
+  });
+
+  it('names the Ukrainian words it could not resolve when nothing matched', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    const text = await searchText(handlers, { query: 'борщ рецепт' });
+
+    expect(text).toContain('No Poster tool matched');
+    expect(text).toContain('борщ, рецепт');
+  });
+
+  it('ranks the rare word above one that half the catalog shares', async () => {
+    // Both hits match in their name, so only rarity can separate them: "order" is in every
+    // other tool here and says almost nothing, "leftovers" is in one and says everything.
+    const crowd = Array.from({ length: 8 }, (_, index) =>
+      defineTool({
+        name: `poster_transactions_get_order_${index}`,
+        title: 'Get one order',
+        description: 'Retrieves one order',
+        kind: 'read',
+        posterMethod: 'transactions.getOrder',
+        httpMethod: 'GET',
+        inputSchema: {},
+        buildRequest: () => ({}),
+      }),
+    );
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), [...crowd, describedTool]);
+
+    const [first] = await searchNames(handlers, { query: 'order leftovers' });
+
+    expect(first).toBe('poster_storage_get_leftovers');
+  });
+
   it('leaves the response untouched when no fields are named', async () => {
     const { server, handlers } = fakeServer();
     const { client } = fakeClient(() => Promise.resolve([{ product_id: 1, cost: 900 }]));
