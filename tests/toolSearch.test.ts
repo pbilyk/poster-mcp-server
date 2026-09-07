@@ -99,6 +99,7 @@ interface SearchHit {
   title: string;
   description: string;
   kind: string;
+  callWith: string;
   inputSchema: Record<string, unknown>;
 }
 
@@ -125,6 +126,19 @@ describe('registerToolSearch', () => {
     expect(counts).toEqual({ searchable: 2, skipped: 2 });
   });
 
+  it('adds the write dispatcher only once a write tool is actually enabled', () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+
+    registerToolSearch(server, client, baseConfig({ allowWrite: true }), allTools);
+
+    expect([...handlers.keys()].sort()).toEqual([
+      'poster_call_tool',
+      'poster_call_write_tool',
+      'poster_search_tools',
+    ]);
+  });
+
   it('names the namespaces it can reach in the search description, for a model with no catalog', () => {
     const { server, configs } = fakeServer();
     const { client } = fakeClient();
@@ -133,6 +147,7 @@ describe('registerToolSearch', () => {
 
     const description = configs.get('poster_search_tools')!.description!;
     expect(description).toContain('poster_call_tool');
+    expect(description).toContain('poster_call_write_tool');
     expect(description).toContain('menu');
     expect(description).toContain('storage');
     // Write-only namespace, gated off in this config -- nothing there is callable.
@@ -275,7 +290,7 @@ describe('registerToolSearch', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it('derives the dispatch annotations from the write/delete flags', () => {
+  it('splits the dispatch annotations: read-only on one name, destructive on the other', () => {
     const { server, configs } = fakeServer();
     const { client } = fakeClient();
 
@@ -283,13 +298,19 @@ describe('registerToolSearch', () => {
     expect(configs.get('poster_call_tool')!.annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
+      idempotentHint: true,
     });
 
     const open = fakeServer();
     registerToolSearch(open.server, client, baseConfig({ allowWrite: true }), allTools);
     expect(open.configs.get('poster_call_tool')!.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    expect(open.configs.get('poster_call_write_tool')!.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: false,
+      idempotentHint: false,
     });
 
     const full = fakeServer();
@@ -299,9 +320,67 @@ describe('registerToolSearch', () => {
       baseConfig({ allowWrite: true, allowDelete: true }),
       allTools,
     );
-    expect(full.configs.get('poster_call_tool')!.annotations).toMatchObject({
+    expect(full.configs.get('poster_call_write_tool')!.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
     });
+  });
+
+  it('bounces a write tool off poster_call_tool without reaching Poster', async () => {
+    const { server, handlers } = fakeServer();
+    const { client, call } = fakeClient();
+    registerToolSearch(server, client, baseConfig({ allowWrite: true }), allTools);
+
+    const result = (await handlers.get('poster_call_tool')!({
+      name: 'poster_clients_create_client',
+      arguments: { client_name: 'Ada' },
+    })) as { isError?: boolean };
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('poster_call_write_tool');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('bounces a read tool off poster_call_write_tool without reaching Poster', async () => {
+    const { server, handlers } = fakeServer();
+    const { client, call } = fakeClient();
+    registerToolSearch(server, client, baseConfig({ allowWrite: true }), allTools);
+
+    const result = (await handlers.get('poster_call_write_tool')!({
+      name: 'poster_menu_get_products',
+    })) as { isError?: boolean };
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('poster_call_tool');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a write tool through the write dispatcher, verb intact', async () => {
+    const { server, handlers } = fakeServer();
+    const { client, call } = fakeClient(() => Promise.resolve({ client_id: 3 }));
+    registerToolSearch(server, client, baseConfig({ allowWrite: true }), allTools);
+
+    await handlers.get('poster_call_write_tool')!({
+      name: 'poster_clients_create_client',
+      arguments: { client_name: 'Ada' },
+    });
+
+    expect(call.mock.calls[0]?.[0]).toMatchObject({
+      method: 'clients.createClient',
+      httpMethod: 'POST',
+      body: { client_name: 'Ada' },
+    });
+  });
+
+  it('tells each hit which dispatcher to use, so the model never has to infer it', async () => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig({ allowWrite: true }), allTools);
+
+    const [read] = await search(handlers, { query: 'products', limit: 1 });
+    const [write] = await search(handlers, { query: 'customer', limit: 1 });
+
+    expect(read).toMatchObject({ kind: 'read', callWith: 'poster_call_tool' });
+    expect(write).toMatchObject({ kind: 'write', callWith: 'poster_call_write_tool' });
   });
 });
