@@ -11,6 +11,13 @@ const boolFromEnv = z.preprocess((val) => {
   return ['true', '1', 'yes'].includes(val.trim().toLowerCase());
 }, z.boolean());
 
+// Same shape as `boolFromEnv`, for the one flag that is on unless you say otherwise: an unset
+// env var has to mean true here, which the opt-in preprocessor above cannot express.
+const boolFromEnvDefaultTrue = z.preprocess((val) => {
+  if (typeof val !== 'string') return true;
+  return !['false', '0', 'no'].includes(val.trim().toLowerCase());
+}, z.boolean());
+
 // A gateway secret guarding a network-reachable server needs real entropy -- unlike the Poster
 // token (whose shape we don't control), we pick this length ourselves, so we hold it to a
 // meaningfully hard-to-guess minimum.
@@ -27,6 +34,7 @@ const baseEnvSchema = z.object({
   POSTER_ALLOW_WRITE: boolFromEnv,
   POSTER_ALLOW_DELETE: boolFromEnv,
   POSTER_AUDIT_LOG: boolFromEnv,
+  POSTER_TOOL_SEARCH: boolFromEnvDefaultTrue,
   POSTER_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(15_000),
   POSTER_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
   MCP_TRANSPORT: z.enum(['stdio', 'http']).default('stdio'),
@@ -91,6 +99,13 @@ export interface Config {
   allowWrite: boolean;
   allowDelete: boolean;
   auditLog: boolean;
+  /**
+   * When true (the default), the client sees two meta-tools -- `poster_search_tools` and
+   * `poster_call_tool` -- instead of the whole ~190-tool catalog, which otherwise costs every
+   * client a large chunk of its context window. Set POSTER_TOOL_SEARCH=false for a client that
+   * would rather have each tool's own schema up front.
+   */
+  toolSearch: boolean;
   requestTimeoutMs: number;
   maxConcurrency: number;
   transport: 'stdio' | 'http';
@@ -123,6 +138,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowWrite: env_.POSTER_ALLOW_WRITE,
     allowDelete: env_.POSTER_ALLOW_DELETE,
     auditLog: env_.POSTER_AUDIT_LOG,
+    toolSearch: env_.POSTER_TOOL_SEARCH,
     requestTimeoutMs: env_.POSTER_REQUEST_TIMEOUT_MS,
     maxConcurrency: env_.POSTER_MAX_CONCURRENCY,
     transport: env_.MCP_TRANSPORT,

@@ -39,6 +39,7 @@ point):
 | `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.                                                                                               |
 | `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).                                                                                              |
 | `POSTER_ALLOW_DELETE`       | `false` | Enable tools whose effect cannot be undone through the API — deletions, write-offs, closing a cash shift, placing a closed order. Requires `POSTER_ALLOW_WRITE`. |
+| `POSTER_TOOL_SEARCH`        | `true`  | Expose the tool catalog through search + dispatch meta-tools instead of registering all of it — see [Tool search](#tool-search).                                 |
 | `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.                                                                                          |
 | `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                                                                                                               |
 | `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                                                                                                                |
@@ -72,6 +73,38 @@ Add to your MCP config (`claude_desktop_config.json`, or a project's `.mcp.json`
 Keep `POSTER_ALLOW_WRITE` / `POSTER_ALLOW_DELETE` unset (or `false`) unless you deliberately want
 the assistant to be able to create customers, record supplies, adjust bonus points, write off
 stock, place online orders, or close a cash shift.
+
+### Tool search
+
+By default the client sees **two** tools rather than the whole catalog below, which would
+otherwise spend a large chunk of its context window on schemas it will never call:
+
+1. `poster_search_tools` — keyword search over the catalog. Returns the matching tools with their
+   name, description, kind, the dispatcher to call them with (`callWith`), and full JSON Schema
+   for the input.
+2. `poster_call_tool` — runs one **read** tool, by the `name` from a search plus an `arguments`
+   object matching that schema. Arguments are validated against the real tool's schema before any
+   call goes out, and the `POSTER_ALLOW_WRITE` / `POSTER_ALLOW_DELETE` gating applies exactly as
+   it does to a directly registered tool: a disabled tool is invisible to search and refused here.
+3. `poster_call_write_tool` — the same thing for tools that change data. Registered only when
+   `POSTER_ALLOW_WRITE=true`, so with writes off the list stays at two tools. Each dispatcher
+   refuses the other's tools before any request goes out.
+
+Writes get their own tool name because MCP clients match permission rules on **tool name** and
+cannot look at arguments — behind a single `poster_call_tool`, "confirm every write" would mean
+confirming every read too. To be asked before anything is written, in `.claude/settings.json`:
+
+```json
+{ "permissions": { "ask": ["mcp__poster__poster_call_write_tool"] } }
+```
+
+An `ask` rule takes precedence over `permissions.defaultMode`, so this still prompts under
+`acceptEdits` or `bypassPermissions`. MCP annotations (`readOnlyHint` and friends) are advisory
+and nothing enforces them, so `POSTER_ALLOW_WRITE` / `POSTER_ALLOW_DELETE` remain the outer
+boundary: with them unset the write tools aren't reachable at all, whatever the client does.
+
+Set `POSTER_TOOL_SEARCH=false` to register every enabled tool directly instead, for a client
+that prefers native per-tool schemas and can afford the context.
 
 ## Remote deployment
 

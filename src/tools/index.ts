@@ -22,3 +22,4 @@ export const allToolDefinitions: readonly ErasedToolDefinition[] = [
 ];
 
 export { registerTools } from './registry.js';
+export { registerToolSearch } from './toolSearch.js';

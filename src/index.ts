@@ -4,12 +4,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { loadConfig } from './config.js';
+import { type Config, loadConfig } from './config.js';
 import { ConfigError } from './errors.js';
 import { startHttpServer } from './httpServer.js';
 import { logger, redactToken } from './logger.js';
 import { PosterClient } from './posterClient.js';
-import { allToolDefinitions, registerTools } from './tools/index.js';
+import { allToolDefinitions, registerToolSearch, registerTools } from './tools/index.js';
 
 function readPackageVersion(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -20,7 +20,7 @@ function readPackageVersion(): string {
 }
 
 async function main(): Promise<void> {
-  let config;
+  let config: Config;
   try {
     config = loadConfig();
   } catch (error) {
@@ -38,17 +38,27 @@ async function main(): Promise<void> {
     return new McpServer({ name: 'poster-mcp-server', version });
   }
 
+  // One place, so the stdio server and every per-request HTTP server expose the same tool set.
+  function registerToolset(server: McpServer) {
+    return config.toolSearch
+      ? registerToolSearch(server, client, config, allToolDefinitions)
+      : registerTools(server, client, config, allToolDefinitions);
+  }
+
   // In stdio mode this instance goes on to serve the one long-lived connection. In http mode
   // it's used only to report registered/skipped counts at startup and then discarded, since the
   // stateless HTTP transport requires a fresh McpServer per request (see httpServer.ts) --
   // `client` (and its concurrency limiter) is still shared across every one of them.
   const initialServer = createServer();
-  const { registered, skipped } = registerTools(initialServer, client, config, allToolDefinitions);
+  const counts = registerToolset(initialServer);
 
   logger.info('Poster MCP server starting', {
     posterAccount: redactToken(config.posterApiToken),
-    toolsRegistered: registered,
-    toolsSkipped: skipped,
+    toolMode: config.toolSearch ? 'search' : 'flat',
+    // In search mode the client sees two meta-tools; this counts what they can reach through
+    // them, which is the number that matters when checking the write/delete flags took effect.
+    toolsRegistered: 'searchable' in counts ? counts.searchable : counts.registered,
+    toolsSkipped: counts.skipped,
     allowWrite: config.allowWrite,
     allowDelete: config.allowDelete,
     auditLog: config.auditLog,
@@ -58,7 +68,7 @@ async function main(): Promise<void> {
   if (config.transport === 'http') {
     const httpServer = await startHttpServer(config, () => {
       const server = createServer();
-      registerTools(server, client, config, allToolDefinitions);
+      registerToolset(server);
       return server;
     });
     for (const signal of ['SIGTERM', 'SIGINT'] as const) {

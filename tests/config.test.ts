@@ -35,6 +35,27 @@ describe('loadConfig', () => {
     }
   });
 
+  // POSTER_TOOL_SEARCH is the one flag that defaults on, so it needs the opposite parsing to
+  // the POSTER_ALLOW_* flags: only an explicit falsy spelling turns it off.
+  it('defaults POSTER_TOOL_SEARCH on and only an explicit falsy spelling turns it off', () => {
+    expect(loadConfig({ POSTER_API_TOKEN: VALID_TOKEN }).toolSearch).toBe(true);
+    expect(
+      loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_TOOL_SEARCH: 'true' }).toolSearch,
+    ).toBe(true);
+    expect(
+      loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_TOOL_SEARCH: 'nonsense' }).toolSearch,
+    ).toBe(true);
+    expect(
+      loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_TOOL_SEARCH: 'false' }).toolSearch,
+    ).toBe(false);
+    expect(loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_TOOL_SEARCH: '0' }).toolSearch).toBe(
+      false,
+    );
+    expect(
+      loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_TOOL_SEARCH: ' NO ' }).toolSearch,
+    ).toBe(false);
+  });
+
   it('parses boolean flags from common truthy/falsy string spellings', () => {
     expect(
       loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_ALLOW_WRITE: 'true' }).allowWrite,
