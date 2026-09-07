@@ -158,7 +158,7 @@ describe('registerTools', () => {
     ).toBe(1);
   });
 
-  it('returns tool results as JSON text content on success', async () => {
+  it('returns tool results as unindented JSON text content on success', async () => {
     const { server, handlers } = fakeServer();
     const client = fakeClient(() => Promise.resolve({ product_id: 42 }));
     registerTools(server, client, baseConfig(), [readTool]);
@@ -166,7 +166,8 @@ describe('registerTools', () => {
     const handler = handlers.get('poster_test_read')!;
     const result = (await handler({ id: 42 })) as { content: { type: string; text: string }[] };
 
-    expect(result.content[0]?.text).toBe(JSON.stringify({ product_id: 42 }, null, 2));
+    // Unindented on purpose: pretty-printing is only token cost to the model reading it.
+    expect(result.content[0]?.text).toBe('{"product_id":42}');
   });
 
   it('maps a PosterApiError to a safe isError result without leaking internals', async () => {

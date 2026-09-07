@@ -27,6 +27,16 @@ function toSafeErrorMessage(error: unknown): string {
 }
 
 /**
+ * A last transform over a successful response, for narrowing what reaches the model (see
+ * `projectFields` in toolSearch.ts). Returns a message instead of a value when the caller asked
+ * for something the response cannot give, so a bad narrowing reads as a tool error rather than
+ * as an empty result.
+ */
+export type ResultMapper = (
+  result: unknown,
+) => { ok: true; value: unknown } | { ok: false; message: string };
+
+/**
  * The one path from validated input to a Poster call: request building, response transform,
  * audit trail, and error redaction. Shared so `poster_call_tool` (see toolSearch.ts) dispatches
  * through exactly the same code as a directly registered tool rather than a copy of it.
@@ -35,6 +45,7 @@ export function createToolExecutor(
   def: ErasedToolDefinition,
   client: PosterClient,
   config: Config,
+  mapResult?: ResultMapper,
 ): (input: unknown) => Promise<CallToolResult> {
   return async (input: unknown) => {
     const startedAt = Date.now();
@@ -53,18 +64,28 @@ export function createToolExecutor(
         ? await def.transformResponse(rawResult, input, client)
         : rawResult;
 
+      const mapped = mapResult ? mapResult(result) : { ok: true as const, value: result };
+
       if (config.auditLog) {
         logger.audit('tool_call', {
           tool: def.name,
           posterMethod: def.posterMethod,
           durationMs: Date.now() - startedAt,
+          // The Poster call itself succeeded even when the result mapper then refused: the audit
+          // trail records what was asked of Poster, not what the caller did with the answer.
           outcome: 'success',
           input: redactSecrets(input),
         });
       }
 
+      if (!mapped.ok) {
+        return { content: [{ type: 'text' as const, text: mapped.message }], isError: true };
+      }
+
+      // Serialized without indentation: for a response of any size, pretty-printing is pure
+      // token cost to the model reading it, and no client renders this text as a document.
       return {
-        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+        content: [{ type: 'text' as const, text: JSON.stringify(mapped.value) }],
       };
     } catch (error) {
       const message = toSafeErrorMessage(error);

@@ -79,16 +79,27 @@ stock, place online orders, or close a cash shift.
 By default the client sees **two** tools rather than the whole catalog below, which would
 otherwise spend a large chunk of its context window on schemas it will never call:
 
-1. `poster_search_tools` — keyword search over the catalog. Returns the matching tools with their
-   name, description, kind, the dispatcher to call them with (`callWith`), and full JSON Schema
-   for the input.
-2. `poster_call_tool` — runs one **read** tool, by the `name` from a search plus an `arguments`
-   object matching that schema. Arguments are validated against the real tool's schema before any
-   call goes out, and the `POSTER_ALLOW_WRITE` / `POSTER_ALLOW_DELETE` gating applies exactly as
-   it does to a directly registered tool: a disabled tool is invisible to search and refused here.
+1. `poster_search_tools` — keyword search over the catalog. Each hit is two lines: the tool's
+   name, kind and one-sentence summary, then its whole input as a signature —
+   `date_from!:str(YYYYMMDD), spot_id:int, ingredients!:{ingredient_id!:int, brutto!:num}[]`,
+   where a trailing `!` marks a required parameter, `--` means the tool takes none, and a nested
+   shape is spelled out inline. That is enough to build almost any call. For the rare one it
+   isn't, `detail: "full"` returns the whole description and JSON Schema per hit instead, at
+   roughly 40x the size — ask for it by tool name, not to browse.
+2. `poster_call_tool` — runs one **read** tool, by the `name` from a search (or one you already
+   know — the search step is skippable) plus an `arguments` object. Arguments are validated
+   against the real tool's schema before any call goes out; a call that fails validation comes
+   back with the signature and the failing field's own schema attached, so a wrong guess costs a
+   retry rather than another search. `POSTER_ALLOW_WRITE` / `POSTER_ALLOW_DELETE` gating applies
+   exactly as it does to a directly registered tool: a disabled tool is invisible to search and
+   refused here. Optional `fields` keeps only the named top-level keys of each returned record,
+   for the list endpoints that answer with 40-column rows when two of them were wanted.
 3. `poster_call_write_tool` — the same thing for tools that change data. Registered only when
    `POSTER_ALLOW_WRITE=true`, so with writes off the list stays at two tools. Each dispatcher
    refuses the other's tools before any request goes out.
+
+Responses are serialized without indentation, in this mode and in flat mode alike: no client
+renders tool output as a document, so pretty-printing is pure context cost.
 
 Writes get their own tool name because MCP clients match permission rules on **tool name** and
 cannot look at arguments — behind a single `poster_call_tool`, "confirm every write" would mean
