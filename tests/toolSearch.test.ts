@@ -2,7 +2,9 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
+import { logger } from '../src/logger.js';
 import type { PosterClient } from '../src/posterClient.js';
+import { allToolDefinitions } from '../src/tools/index.js';
 import { registerToolSearch } from '../src/tools/toolSearch.js';
 import { defineTool } from '../src/tools/types.js';
 
@@ -562,6 +564,25 @@ describe('registerToolSearch', () => {
   });
 });
 
+describe('keyword ranker over the real catalog', () => {
+  // The smoke questions (scripts/smoke-search.ts): what staff actually ask, and the tool that answers.
+  it.each([
+    ['Яка була виручка вчора?', 'poster_dash_get_spots_sales'],
+    ['Який виторг за тиждень?', 'poster_dash_get_spots_sales'],
+    ['середній чек за вчора', 'poster_dash_get_spots_sales'],
+    ['Скільки чеків було сьогодні?', 'poster_transactions_get_transactions'],
+    ['Скільки залишилося молока на складі?', 'poster_storage_get_leftovers'],
+    ['Які категорії є в меню?', 'poster_menu_get_categories'],
+    ['Які товари найкраще продавалися цього тижня?', 'poster_dash_get_products_sales'],
+  ])('ranks "%s" -> %s first', async (query, expected) => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allToolDefinitions);
+
+    expect((await searchNames(handlers, { query }))[0]).toBe(expected);
+  });
+});
+
 describe('poster_search_tools with Jev', () => {
   const jevConfig = (overrides: Partial<Config> = {}) =>
     baseConfig({ jev: { apiKey: 'gw-key', model: 'typesafe-ai/jev' }, ...overrides });
@@ -629,6 +650,99 @@ describe('poster_search_tools with Jev', () => {
     expect(await searchText(handlers, { query: 'products' })).toBe(
       await searchText(plainHandlers, { query: 'products' }),
     );
+  });
+
+  it('does not retry a 429 that means the model is not accessible', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ error: { message: 'No access to this model at this time.' } }),
+          { status: 429 },
+        ),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    await searchText(handlers, { query: 'products' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a burst rate limit once', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Rate limit exceeded' } }), {
+          status: 429,
+          headers: { 'Retry-After': '0' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ answers: { tool: { probabilities: { poster_menu_get_products: 1 } } } }),
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    expect(await searchText(handlers, { query: 'products' })).toContain('ranked by Jev');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a 529 once, waiting retry-after-ms', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":{"message":"Overloaded"}}', {
+          status: 529,
+          headers: { 'retry-after-ms': '5' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ answers: { tool: { probabilities: { poster_menu_get_products: 1 } } } }),
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    const started = Date.now();
+    expect(await searchText(handlers, { query: 'products' })).toContain('ranked by Jev');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // retry-after-ms wins over the 1 s default.
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('never retries a 403, and logs the gateway request id', async () => {
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response('{"error":{"message":"Forbidden"}}', {
+          status: 403,
+          headers: { 'x-typesafe-request-id': 'req_123' },
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    await searchText(handlers, { query: 'products' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(
+      'tool_search',
+      expect.objectContaining({ jevError: 'Jev HTTP 403: Forbidden (request req_123)' }),
+    );
+    info.mockRestore();
   });
 
   it('falls back to the keyword ranker when Jev times out', async () => {

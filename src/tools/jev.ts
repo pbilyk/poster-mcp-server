@@ -57,14 +57,26 @@ export async function rankWithJev(
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   let response = await request();
-  // Back-to-back questions trip the gateway's rate limit; one short wait usually clears it.
-  if (response.status === 429) {
+  // Burst limits (429), "overloaded" (529) and other 5xx usually clear after one short wait. The
+  // gateway also answers 429 for "No access to this model" -- an account that can't use Jev at
+  // all -- and retrying that only doubles the wasted round-trip before the ranker fallback.
+  const retryable =
+    response.status >= 500 ||
+    (response.status === 429 && !/no access|quota/i.test(await response.clone().text()));
+  if (retryable) {
+    const ms = Number(response.headers.get('retry-after-ms') ?? NaN);
     const seconds = Number(response.headers.get('Retry-After') ?? NaN);
-    const waitMs = Math.min(Number.isFinite(seconds) ? seconds * 1000 : 1000, MAX_RETRY_WAIT_MS);
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    const hinted = Number.isFinite(ms) ? ms : Number.isFinite(seconds) ? seconds * 1000 : 1000;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(hinted, MAX_RETRY_WAIT_MS)));
     response = await request();
   }
-  if (!response.ok) throw new Error(`Jev HTTP ${response.status}: ${await errorMessage(response)}`);
+  if (!response.ok) {
+    // The gateway's request id is what support asks for.
+    const id = response.headers.get('x-typesafe-request-id');
+    throw new Error(
+      `Jev HTTP ${response.status}: ${await errorMessage(response)}${id ? ` (request ${id})` : ''}`,
+    );
+  }
 
   const probabilities = ((await response.json()) as SystemOneResponse).answers?.tool?.probabilities;
   if (!probabilities) throw new Error('Jev answer malformed');
