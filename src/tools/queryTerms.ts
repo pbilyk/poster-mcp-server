@@ -51,6 +51,8 @@ const GLOSSARY: Readonly<Record<string, readonly string[]>> = {
   // Storage
   склад: ['storage'],
   залишк: ['leftover', 'stock'],
+  // "Скільки залишилося ...?" -- the verb, not the noun, is how staff usually ask about stock.
+  залиш: ['leftover', 'stock'],
   наявніст: ['leftover', 'stock'],
   постач: ['suppl'],
   постав: ['suppl'],

@@ -41,9 +41,33 @@ const baseEnvSchema = z.object({
   MCP_HTTP_AUTH_TOKEN: z.string().optional(),
   MCP_PUBLIC_URL: z.string().optional(),
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
+  POSTER_ROUTER: boolFromEnv,
+  AI_GATEWAY_API_KEY: z.string().optional(),
+  ROUTER_JEV_MODEL: z.string().min(1).default('typesafe-ai/jev'),
+  ROUTER_ARGS_MODEL: z.string().min(1).default('anthropic/claude-haiku-4.5'),
+  ROUTER_CONFIDENCE_HIGH: z.coerce.number().min(0).max(1).default(0.8),
+  ROUTER_CONFIDENCE_LOW: z.coerce.number().min(0).max(1).default(0.5),
+  ROUTER_MAX_RESPONSE_CHARS: z.coerce.number().int().min(200).max(20_000).default(1500),
 });
 
 const envSchema = baseEnvSchema.superRefine((env, ctx) => {
+  if (env.POSTER_ROUTER) {
+    if (!env.AI_GATEWAY_API_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['AI_GATEWAY_API_KEY'],
+        message: 'AI_GATEWAY_API_KEY is required when POSTER_ROUTER=true',
+      });
+    }
+    if (env.ROUTER_CONFIDENCE_LOW > env.ROUTER_CONFIDENCE_HIGH) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ROUTER_CONFIDENCE_LOW'],
+        message: 'ROUTER_CONFIDENCE_LOW must not exceed ROUTER_CONFIDENCE_HIGH',
+      });
+    }
+  }
+
   if (env.MCP_TRANSPORT !== 'http') {
     return;
   }
@@ -114,6 +138,26 @@ export interface Config {
   /** Only set (and only meaningful) when transport is 'http'. Used as the OAuth issuer/resource URL. */
   publicUrl: string | undefined;
   port: number;
+  /**
+   * Set only when POSTER_ROUTER=true: the client then sees one `poster_ask` tool that routes a
+   * natural-language question to a read tool itself (see src/router/router.ts). Wins over
+   * `toolSearch`.
+   */
+  router: RouterConfig | undefined;
+}
+
+export interface RouterConfig {
+  /** One AI Gateway key covers both Jev and the args/answer model. */
+  aiGatewayApiKey: string;
+  /** AI Gateway model id for Jev routing. */
+  jevModel: string;
+  /** AI Gateway model id for the args and answer steps. */
+  argsModel: string;
+  /** Jev confidence at or above which its top tool is taken as is. */
+  confidenceHigh: number;
+  /** Below this, `poster_ask` asks a clarifying question instead of calling Poster. */
+  confidenceLow: number;
+  maxResponseChars: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -145,5 +189,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     httpAuthToken: env_.MCP_HTTP_AUTH_TOKEN,
     publicUrl: env_.MCP_PUBLIC_URL,
     port: env_.PORT,
+    router: env_.POSTER_ROUTER
+      ? {
+          aiGatewayApiKey: env_.AI_GATEWAY_API_KEY!,
+          jevModel: env_.ROUTER_JEV_MODEL,
+          argsModel: env_.ROUTER_ARGS_MODEL,
+          confidenceHigh: env_.ROUTER_CONFIDENCE_HIGH,
+          confidenceLow: env_.ROUTER_CONFIDENCE_LOW,
+          maxResponseChars: env_.ROUTER_MAX_RESPONSE_CHARS,
+        }
+      : undefined,
   };
 }

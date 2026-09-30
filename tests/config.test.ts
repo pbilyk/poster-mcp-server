@@ -204,4 +204,40 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, PORT: '0' })).toThrow(ConfigError);
     expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, PORT: '70000' })).toThrow(ConfigError);
   });
+  it('leaves router mode off by default and needs no router keys', () => {
+    expect(loadConfig({ POSTER_API_TOKEN: VALID_TOKEN }).router).toBeUndefined();
+  });
+
+  it('refuses POSTER_ROUTER=true without AI_GATEWAY_API_KEY', () => {
+    expect(() => loadConfig({ POSTER_API_TOKEN: VALID_TOKEN, POSTER_ROUTER: 'true' })).toThrow(
+      /AI_GATEWAY_API_KEY/,
+    );
+  });
+
+  it('loads router defaults once the gateway key is set', () => {
+    const config = loadConfig({
+      POSTER_API_TOKEN: VALID_TOKEN,
+      POSTER_ROUTER: 'true',
+      AI_GATEWAY_API_KEY: 'gw-key',
+    });
+    expect(config.router).toEqual({
+      aiGatewayApiKey: 'gw-key',
+      jevModel: 'typesafe-ai/jev',
+      argsModel: 'anthropic/claude-haiku-4.5',
+      confidenceHigh: 0.8,
+      confidenceLow: 0.5,
+      maxResponseChars: 1500,
+    });
+  });
+
+  it('rejects a low confidence threshold above the high one', () => {
+    expect(() =>
+      loadConfig({
+        POSTER_API_TOKEN: VALID_TOKEN,
+        POSTER_ROUTER: 'true',
+        AI_GATEWAY_API_KEY: 'gw-key',
+        ROUTER_CONFIDENCE_LOW: '0.9',
+      }),
+    ).toThrow(ConfigError);
+  });
 });

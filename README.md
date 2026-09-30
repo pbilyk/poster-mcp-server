@@ -127,6 +127,36 @@ boundary: with them unset the write tools aren't reachable at all, whatever the 
 Set `POSTER_TOOL_SEARCH=false` to register every enabled tool directly instead, for a client
 that prefers native per-tool schemas and can afford the context.
 
+### Router mode
+
+`POSTER_ROUTER=true` replaces the catalog with **one** tool, `poster_ask {question, context?}`,
+for clients where every round trip costs a frontier-model turn (e.g. a Slack assistant). Routing
+happens server-side, one read per question:
+
+1. TypeSafe's Jev picks among the enabled **read** tools and reports a calibrated confidence,
+   plus whether the question asks to change data (then `poster_ask` says it only reads, and
+   calls nothing).
+2. Confidence `>= ROUTER_CONFIDENCE_HIGH` takes Jev's pick; between the two thresholds the args
+   model chooses among Jev's top 3; below `ROUTER_CONFIDENCE_LOW` it asks one clarifying
+   question and calls nothing. If Jev is unreachable, the tool search ranker's top 8 go to the
+   args model instead.
+3. `ROUTER_ARGS_MODEL` (via Vercel AI Gateway) fills the arguments in one forced tool call; they
+   are validated against the tool's schema, with one retry carrying the errors.
+4. The Poster result goes through the same executor as every other mode, and the same model
+   condenses it to a Ukrainian answer of at most `ROUTER_MAX_RESPONSE_CHARS`, ending in
+   `джерело: <tool> (впевненість x.xx)`.
+
+Each question logs one `route_decision` audit line to stderr (question hash, Jev top 3, gate,
+tool, redacted args, sizes, per-step timings, token usage) -- no question text. Requires
+only `AI_GATEWAY_API_KEY` (Jev runs as `ROUTER_JEV_MODEL` through the gateway); see [`.env.example`](./.env.example). The
+[render.yaml](./render.yaml) blueprint deploys it as a second, read-only service,
+`poster-router`.
+
+**Live smoke test.** Put `POSTER_API_TOKEN` and `AI_GATEWAY_API_KEY` in
+`.env.local` (gitignored), then run `npm run smoke:router`. It starts the server in router mode,
+asks five sample Ukrainian questions (or your own: `npm run smoke:router -- "питання"`), and
+prints each answer with its `route_decision` summary.
+
 ## Remote deployment
 
 Running with `command`/`args` (as above) spawns the server as a local child process — fine for

@@ -8,7 +8,27 @@ import {
   positiveInt,
 } from '../schemas/common.js';
 import { numericEnumSchema } from '../schemas/posterEnums.js';
+import { toMajorUnits } from './supplySettlement.js';
 import { defineTool } from './types.js';
+
+/**
+ * Rewrites the named money fields of each row from minor units (kopecks) to major units, so a
+ * caller reading "441600" does not report 441 600 грн for 4 416 грн. Only for endpoints whose
+ * minor units are live-verified; everything else in the row passes through untouched.
+ */
+function moneyToMajor(fields: readonly string[]) {
+  return (result: unknown): unknown =>
+    Array.isArray(result)
+      ? result.map((row: Record<string, unknown>) => ({
+          ...row,
+          ...Object.fromEntries(
+            fields
+              .filter((field) => field in row)
+              .map((field) => [field, toMajorUnits(row[field]) ?? row[field]]),
+          ),
+        }))
+      : result;
+}
 
 export const dishModification = z.object({
   m: positiveInt.describe('Dish modification ID.'),
@@ -143,9 +163,10 @@ const orderAcquirerPayment = z.object({
 export const transactionsTools = [
   defineTool({
     name: 'poster_transactions_get_transactions',
-    title: 'List orders',
+    title: 'List receipts (closed checks/orders)',
     description:
-      'Lists closed orders (with line items) in a date range, paginated. Dates are in YYYY-MM-DD format.',
+      'Lists receipts -- closed checks rung up at the till -- with line items in a date range, ' +
+      'paginated; the source for "how many checks today". Dates are in YYYY-MM-DD format.',
     kind: 'read',
     posterMethod: 'transactions.getTransactions',
     httpMethod: 'GET',
@@ -311,8 +332,9 @@ export const transactionsTools = [
       'Retrieves headline sales totals for a date range -- revenue, profit, profit_netto, order ' +
       'count and average check -- for one location or, with spot_id omitted, the whole account. ' +
       'The single-number summary above poster_dash_get_products_sales and ' +
-      'poster_dash_get_categories_sales. Amounts are in minor currency units except ' +
-      'middle_invoice, which Poster returns in major units. Location IDs come from ' +
+      'poster_dash_get_categories_sales. Unlike those two, every amount here (revenue, profit, ' +
+      'middle_invoice) is already in MAJOR currency units (hryvnia) -- live-verified, despite ' +
+      "Poster's docs. Location IDs come from " +
       'poster_access_get_spots.',
     kind: 'read',
     posterMethod: 'dash.getSpotsSales',
@@ -342,7 +364,10 @@ export const transactionsTools = [
       'range, in one call regardless of order volume. Products with zero sales in the range are ' +
       'simply absent from the response -- cross-reference against poster_menu_get_products to find ' +
       'which menu items did not sell at all in a given period (e.g. "not sold in the last 90 days" ' +
-      'means present in the product list but missing from this report for that range).',
+      'means present in the product list but missing from this report for that range). Money fields ' +
+      '(payed_sum, product_sum, product_profit, product_profit_netto, discount, bonus_sum, cert_sum, ' +
+      'tax_sum, vat_sum) are converted here from the minor units Poster sends to MAJOR units ' +
+      '(hryvnia, e.g. 4416 for 441600).',
     kind: 'read',
     posterMethod: 'dash.getProductsSales',
     httpMethod: 'GET',
@@ -358,6 +383,17 @@ export const transactionsTools = [
     buildRequest: (input) => ({
       query: { date_from: input.date_from, date_to: input.date_to, spot_id: input.spot_id },
     }),
+    transformResponse: moneyToMajor([
+      'payed_sum',
+      'product_sum',
+      'product_profit',
+      'product_profit_netto',
+      'discount',
+      'bonus_sum',
+      'cert_sum',
+      'tax_sum',
+      'vat_sum',
+    ]),
   }),
 
   defineTool({
@@ -391,8 +427,9 @@ export const transactionsTools = [
     title: 'Get category sales totals',
     description:
       'Retrieves per-category sales totals (count, revenue, profit) aggregated over a date range ' +
-      '-- the one-level-up counterpart of poster_dash_get_products_sales. revenue/profit are in ' +
-      'minor currency units. Categories with zero sales in the range are absent from the response.',
+      '-- the one-level-up counterpart of poster_dash_get_products_sales. revenue/profit/' +
+      'profit_netto are converted here from the minor units Poster sends to MAJOR units (hryvnia). ' +
+      'Categories with zero sales in the range are absent from the response.',
     kind: 'read',
     posterMethod: 'dash.getCategoriesSales',
     httpMethod: 'GET',
@@ -410,6 +447,7 @@ export const transactionsTools = [
     buildRequest: (input) => ({
       query: { dateFrom: input.date_from, dateTo: input.date_to, spot_id: input.spot_id },
     }),
+    transformResponse: moneyToMajor(['revenue', 'profit', 'profit_netto']),
   }),
 
   defineTool({

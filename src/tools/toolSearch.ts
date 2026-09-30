@@ -22,7 +22,7 @@ const MAX_ECHOED_FIELDS = 3;
  */
 const jsonSchemaCache = new WeakMap<ErasedToolDefinition, Record<string, unknown>>();
 
-function inputJsonSchema(def: ErasedToolDefinition): Record<string, unknown> {
+export function inputJsonSchema(def: ErasedToolDefinition): Record<string, unknown> {
   const cached = jsonSchemaCache.get(def);
   if (cached) return cached;
 
@@ -71,7 +71,7 @@ function termScore(def: ErasedToolDefinition, term: string): number {
  * The corpus is fixed for the life of the process, so document frequencies are computed once per
  * term and kept.
  */
-function createRanker(
+export function createRanker(
   searchable: readonly ErasedToolDefinition[],
 ): (groups: readonly string[][]) => ErasedToolDefinition[] {
   const corpus = searchable.map((def) =>

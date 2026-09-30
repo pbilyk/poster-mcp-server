@@ -15,6 +15,12 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     auditLog: false,
     requestTimeoutMs: 15_000,
     maxConcurrency: 4,
+    toolSearch: false,
+    router: undefined,
+    transport: 'stdio',
+    httpAuthToken: undefined,
+    publicUrl: undefined,
+    port: 8080,
     ...overrides,
   };
 }

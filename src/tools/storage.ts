@@ -265,10 +265,11 @@ export const storageTools = [
     title: 'Get inventory leftovers',
     description:
       'Retrieves current stock levels for ingredients, products, and semi-finished goods across ' +
-      "storages. Mind the `type` filter's enum: it is specific to this endpoint and conflicts " +
-      'numerically with other storage endpoints (storage.getReportMovement uses 1 = ingredient / ' +
-      '2 = product for the same parameter name, close to the reverse of this one), so do not ' +
-      'carry a type value over from another storage tool.',
+      "storages. Mind the `type` filter's enum: it is specific to this endpoint (it follows the " +
+      "live API, not Poster's docs) and differs from other storage endpoints beyond 1 = " +
+      'ingredient / 2 = product, so do not carry a type value over from another storage tool. ' +
+      'Omit it unless the question names a kind; for one item, filter the rows by name. ' +
+      'storage_ingredient_sum and prime_cost are in minor currency units (kopecks).',
     kind: 'read',
     posterMethod: 'storage.getStorageLeftovers',
     httpMethod: 'GET',
@@ -300,7 +301,7 @@ export const storageTools = [
       'where it is, so start + income - write_offs should equal end and a row where it does not is ' +
       'worth investigating. Despite the ingredient_id/ingredient_name field names, rows describe ' +
       'whichever kind the `type` filter selects, not only ingredients. Mind that filter: its enum ' +
-      `is ${describeEntityEnum(REPORT_MOVEMENT_FILTER_TYPE)}, which is close to the REVERSE of ` +
+      `is ${describeEntityEnum(REPORT_MOVEMENT_FILTER_TYPE)}, which differs from ` +
       `poster_storage_get_leftovers' filter (${describeEntityEnum(LEFTOVERS_FILTER_TYPE)}) for the ` +
       'same parameter name -- never carry a type value between the two. cost_start/cost_end are ' +
       "per unit and, per Poster's docs, already in MAJOR currency units (its example shows 13.63), " +
