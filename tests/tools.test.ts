@@ -261,6 +261,44 @@ describe('transactions tool definitions', () => {
     });
   });
 
+  it('converts product sales money from kopecks to hryvnia, leaving counts alone', async () => {
+    const tool = find(transactionsTools, 'poster_dash_get_products_sales');
+    const raw = [
+      {
+        product_name: 'Капучино',
+        count: '37.0000000',
+        payed_sum: '441600',
+        product_profit: '380390',
+        discount: 2400,
+      },
+    ];
+
+    const result = await tool.transformResponse!(raw, {}, undefined as never);
+
+    expect(result).toEqual([
+      {
+        product_name: 'Капучино',
+        count: '37.0000000',
+        payed_sum: 4416,
+        product_profit: 3803.9,
+        discount: 24,
+      },
+    ]);
+  });
+
+  it('converts category sales revenue and profit from kopecks to hryvnia', async () => {
+    const tool = find(transactionsTools, 'poster_dash_get_categories_sales');
+    const raw = [
+      { category_name: 'Страви', count: '47.0000000', revenue: '1239100', profit: '828880' },
+    ];
+
+    const result = await tool.transformResponse!(raw, {}, undefined as never);
+
+    expect(result).toEqual([
+      { category_name: 'Страви', count: '47.0000000', revenue: 12391, profit: 8288.8 },
+    ]);
+  });
+
   it('rejects a non-YYYYMMDD date for the product sales report', () => {
     const tool = find(transactionsTools, 'poster_dash_get_products_sales');
     const schema = z.object(tool.inputSchema);

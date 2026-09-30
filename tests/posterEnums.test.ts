@@ -62,9 +62,10 @@ describe('the enum tables match Poster docs exactly', () => {
     expect(encodeEntityType(TECH_CARD_ELEMENT_TYPE, 'prepack')).toBe(2);
   });
 
-  it('the two filter enums are near-reversed for the same parameter name', () => {
-    expect(encodeEntityType(LEFTOVERS_FILTER_TYPE, 'product')).toBe(1);
-    expect(encodeEntityType(LEFTOVERS_FILTER_TYPE, 'ingredient')).toBe(4);
+  it('the leftovers filter follows the live API, not the docs: 1 = ingredient, 2 = product', () => {
+    // Live: type=1 returned exactly the ingredients, type=4 (the documented ingredient) nothing.
+    expect(encodeEntityType(LEFTOVERS_FILTER_TYPE, 'ingredient')).toBe(1);
+    expect(encodeEntityType(LEFTOVERS_FILTER_TYPE, 'product')).toBe(2);
     expect(encodeEntityType(REPORT_MOVEMENT_FILTER_TYPE, 'ingredient')).toBe(1);
     expect(encodeEntityType(REPORT_MOVEMENT_FILTER_TYPE, 'product')).toBe(2);
   });

@@ -19,6 +19,7 @@ describe.skipIf(!process.env.POSTER_API_TOKEN)('poster_storage_get_supplies (liv
       auditLog: false,
       requestTimeoutMs: 15_000,
       maxConcurrency: 4,
+      toolSearch: false,
       transport: 'stdio',
       httpAuthToken: undefined,
       publicUrl: undefined,
