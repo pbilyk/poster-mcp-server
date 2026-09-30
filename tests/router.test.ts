@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
 import { logger } from '../src/logger.js';
 import type { PosterClient } from '../src/posterClient.js';
+import { issueConfirmToken } from '../src/router/confirm.js';
 import { registerRouter } from '../src/router/router.js';
 import { allToolDefinitions } from '../src/tools/index.js';
 import { expandQuery } from '../src/tools/queryTerms.js';
@@ -330,5 +331,216 @@ describe('routing vocabulary', () => {
   it('ranks the receipts list first for "чеки", not online orders', () => {
     const [top] = createRanker(reads)(expandQuery('Скільки чеків було сьогодні?').groups);
     expect(top!.name).toBe('poster_transactions_get_transactions');
+  });
+});
+
+describe('poster_do', () => {
+  const secret = 's'.repeat(32);
+  const writeTool = (name: string, kind: 'write' | 'delete' = 'write') =>
+    defineTool({
+      name,
+      title: name,
+      description: `${name} in Poster.`,
+      kind,
+      posterMethod: 'menu.updateDish',
+      httpMethod: 'POST',
+      inputSchema: { dish_id: z.number().int(), visible: z.number().int().optional() },
+      buildRequest: (input) => ({ body: input }),
+    });
+  const catalog = [
+    ...tools,
+    writeTool('poster_menu_update_dish'),
+    writeTool('poster_storage_create_supply'),
+    writeTool('poster_menu_remove_dish', 'delete'),
+  ];
+  const doConfig = (writeTools: string[], allowWrite = true) =>
+    ({
+      ...config,
+      allowWrite,
+      router: { ...config.router!, writeTools, confirmSecret: secret },
+    }) as Config;
+
+  function setupDo(writeTools = ['poster_menu_update_dish', 'poster_storage_create_supply']) {
+    const handlers = new Map<
+      string,
+      (input: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }>
+    >();
+    const server = {
+      registerTool: vi.fn((name: string, _config: unknown, h: never) => {
+        handlers.set(name, h);
+      }),
+    } as unknown as McpServer;
+    const call = vi.fn(() => Promise.resolve({ response: true }));
+    registerRouter(server, { call } as unknown as PosterClient, doConfig(writeTools), catalog);
+    const run = async (name: string, input: unknown) => {
+      const result = await handlers.get(name)!(input);
+      return { text: result.content[0]!.text, isError: result.isError === true };
+    };
+    return { handlers, call, run };
+  }
+
+  function jevWrite(isWrite = 0.95, confidence = 0.9) {
+    return new Response(
+      JSON.stringify({
+        answers: {
+          tool: {
+            probabilities: { poster_menu_update_dish: 0.9, poster_storage_create_supply: 0.1 },
+            confidence,
+          },
+          is_write: { noul: isWrite },
+        },
+      }),
+      { status: 200 },
+    );
+  }
+
+  /** Args call for the pick step, plain text for the summary step. */
+  function writeReplies(input: unknown) {
+    generate.mockImplementation(((options: { tools?: Record<string, unknown> }) =>
+      Promise.resolve(
+        options.tools
+          ? { toolCalls: [{ toolName: Object.keys(options.tools)[0], input }], usage }
+          : { text: 'Страву 7 буде приховано з каси.', usage },
+      )) as never);
+  }
+
+  const tokenOf = (text: string) => /confirm_token: (\S+)/.exec(text)![1]!;
+
+  async function preview(run: ReturnType<typeof setupDo>['run']) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jevWrite())),
+    );
+    writeReplies({ dish_id: 7, visible: 0 });
+    return (await run('poster_do', { action: 'сховай страву 7' })).text;
+  }
+
+  it('is not registered without writes, without an allowlist, or outside router mode', () => {
+    const names = (writeTools: string[], allowWrite: boolean) => {
+      const registered: string[] = [];
+      const server = {
+        registerTool: (name: string) => registered.push(name),
+      } as unknown as McpServer;
+      registerRouter(server, {} as PosterClient, doConfig(writeTools, allowWrite), catalog);
+      return registered;
+    };
+    expect(names(['poster_menu_update_dish'], false)).toEqual(['poster_ask']);
+    expect(names([], true)).toEqual(['poster_ask']);
+    expect(names(['poster_menu_update_dish'], true)).toEqual(['poster_ask', 'poster_do']);
+  });
+
+  it('refuses at startup to route a delete tool or an unknown/read tool', () => {
+    expect(() => setupDo(['poster_menu_remove_dish'])).toThrow(/delete.*never routable/);
+    expect(() => setupDo(['poster_nope'])).toThrow(/poster_nope/);
+    expect(() => setupDo(['poster_menu_get_products'])).toThrow(/not a write tool/);
+  });
+
+  it('preview: routes over the allowlist only, returns tool, args, summary and a token, calls no Poster', async () => {
+    const { run, call } = setupDo();
+    const fetchJev = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(jevWrite()));
+    vi.stubGlobal('fetch', fetchJev);
+    writeReplies({ dish_id: 7, visible: 0 });
+    const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+
+    const { text } = await run('poster_do', { action: 'сховай страву 7' });
+
+    const sent = JSON.parse(fetchJev.mock.calls[0]![1].body as string) as {
+      questions: { tool: { criteria: object } };
+    };
+    expect(Object.keys(sent.questions.tool.criteria)).toEqual([
+      'poster_menu_update_dish',
+      'poster_storage_create_supply',
+    ]);
+    expect(call).not.toHaveBeenCalled();
+    expect(text).toContain('Страву 7 буде приховано з каси.');
+    expect(text).toContain('poster_menu_update_dish');
+    expect(text).toContain('{"dish_id":7,"visible":0}');
+    expect(tokenOf(text)).toMatch(/^[\w-]+\.[\w-]+$/);
+    expect(audit.mock.calls[0]![1]).toMatchObject({
+      phase: 'preview',
+      tool: 'poster_menu_update_dish',
+      args: { dish_id: 7, visible: 0 },
+      outcome: 'preview',
+    });
+    expect(JSON.stringify(audit.mock.calls)).not.toContain(tokenOf(text));
+  });
+
+  it('confirm: executes exactly the token args once, ignoring the action text', async () => {
+    const { run, call } = setupDo();
+    const token = tokenOf(await preview(run));
+    generate.mockReset();
+    const fetchJev = vi.fn();
+    vi.stubGlobal('fetch', fetchJev);
+    const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+
+    const first = await run('poster_do', { action: 'видали все', confirm_token: token });
+
+    expect(first.isError).toBe(false);
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]).toMatchObject([{ body: { dish_id: 7, visible: 0 } }]);
+    expect(fetchJev).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+    expect(audit.mock.calls[0]![1]).toMatchObject({ phase: 'execute', outcome: 'executed' });
+    expect(JSON.stringify(audit.mock.calls)).not.toContain(token);
+
+    const second = await run('poster_do', { action: 'x', confirm_token: token });
+    expect(second.isError).toBe(true);
+    expect(second.text).toMatch(/вже використано/);
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a tampered or expired token without calling Poster', async () => {
+    const { run, call } = setupDo();
+    const token = tokenOf(await preview(run));
+    const [body, sig] = token.split('.');
+    const forged = Buffer.from(
+      Buffer.from(body!, 'base64url').toString().replace('"dish_id\\":7', '"dish_id\\":8'),
+    ).toString('base64url');
+
+    const tampered = await run('poster_do', { action: 'x', confirm_token: `${forged}.${sig}` });
+    expect(tampered.isError).toBe(true);
+    expect(tampered.text).toMatch(/недійсний/);
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    const expired = await run('poster_do', { action: 'x', confirm_token: token });
+    expect(expired.isError).toBe(true);
+    expect(expired.text).toMatch(/термін/i);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('refuses a validly signed token for a tool that is not allowlisted', async () => {
+    const { run, call } = setupDo(['poster_menu_update_dish']);
+    const token = issueConfirmToken('poster_storage_create_supply', { dish_id: 1 }, secret);
+
+    const result = await run('poster_do', { action: 'x', confirm_token: token });
+
+    expect(result.isError).toBe(true);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('refuses when Jev is confident the action is a read, pointing to poster_ask', async () => {
+    const { run, call } = setupDo();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jevWrite(0.05))),
+    );
+
+    const { text } = await run('poster_do', { action: 'скільки страв у меню?' });
+
+    expect(text).toContain('poster_ask');
+    expect(generate).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("points poster_ask's write refusal to poster_do once it is registered", async () => {
+    const { run } = setupDo();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(jevReply(0.95, 0.97))),
+    );
+
+    const { text } = await run('poster_ask', { question: 'сховай страву 7' });
+
+    expect(text).toContain('poster_do');
   });
 });

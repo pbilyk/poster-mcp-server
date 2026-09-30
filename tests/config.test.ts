@@ -227,7 +227,29 @@ describe('loadConfig', () => {
       confidenceHigh: 0.8,
       confidenceLow: 0.5,
       maxResponseChars: 1500,
+      writeTools: [],
+      confirmSecret: undefined,
     });
+  });
+
+  it('requires a 32+ char ROUTER_CONFIRM_SECRET only once poster_do would register', () => {
+    const env = {
+      POSTER_API_TOKEN: VALID_TOKEN,
+      POSTER_ROUTER: 'true',
+      AI_GATEWAY_API_KEY: 'gw-key',
+      POSTER_ROUTER_WRITE_TOOLS: ' poster_menu_update_dish , poster_storage_create_supply ',
+    };
+    expect(loadConfig(env).router?.writeTools).toHaveLength(2);
+    expect(() => loadConfig({ ...env, POSTER_ALLOW_WRITE: 'true' })).toThrow(
+      /ROUTER_CONFIRM_SECRET/,
+    );
+    expect(() =>
+      loadConfig({ ...env, POSTER_ALLOW_WRITE: 'true', ROUTER_CONFIRM_SECRET: 'short' }),
+    ).toThrow(/ROUTER_CONFIRM_SECRET/);
+    expect(
+      loadConfig({ ...env, POSTER_ALLOW_WRITE: 'true', ROUTER_CONFIRM_SECRET: 'x'.repeat(32) })
+        .router?.writeTools,
+    ).toEqual(['poster_menu_update_dish', 'poster_storage_create_supply']);
   });
 
   it('rejects a low confidence threshold above the high one', () => {

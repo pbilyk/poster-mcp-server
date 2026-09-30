@@ -48,6 +48,16 @@ const baseEnvSchema = z.object({
   ROUTER_CONFIDENCE_HIGH: z.coerce.number().min(0).max(1).default(0.8),
   ROUTER_CONFIDENCE_LOW: z.coerce.number().min(0).max(1).default(0.5),
   ROUTER_MAX_RESPONSE_CHARS: z.coerce.number().int().min(200).max(20_000).default(1500),
+  POSTER_ROUTER_WRITE_TOOLS: z
+    .string()
+    .default('')
+    .transform((val) =>
+      val
+        .split(',')
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+  ROUTER_CONFIRM_SECRET: z.string().optional(),
 });
 
 const envSchema = baseEnvSchema.superRefine((env, ctx) => {
@@ -64,6 +74,17 @@ const envSchema = baseEnvSchema.superRefine((env, ctx) => {
         code: z.ZodIssueCode.custom,
         path: ['ROUTER_CONFIDENCE_LOW'],
         message: 'ROUTER_CONFIDENCE_LOW must not exceed ROUTER_CONFIDENCE_HIGH',
+      });
+    }
+    const doEnabled = env.POSTER_ALLOW_WRITE && env.POSTER_ROUTER_WRITE_TOOLS.length > 0;
+    if (
+      doEnabled &&
+      (!env.ROUTER_CONFIRM_SECRET || env.ROUTER_CONFIRM_SECRET.length < MIN_HTTP_AUTH_TOKEN_LENGTH)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ROUTER_CONFIRM_SECRET'],
+        message: `ROUTER_CONFIRM_SECRET is required and must be at least ${MIN_HTTP_AUTH_TOKEN_LENGTH} characters when POSTER_ROUTER_WRITE_TOOLS is set with POSTER_ALLOW_WRITE=true (e.g. \`openssl rand -hex 32\`)`,
       });
     }
   }
@@ -158,6 +179,14 @@ export interface RouterConfig {
   /** Below this, `poster_ask` asks a clarifying question instead of calling Poster. */
   confidenceLow: number;
   maxResponseChars: number;
+  /**
+   * Write tools `poster_do` may route to (POSTER_ROUTER_WRITE_TOOLS). `poster_do` is registered
+   * only when this is non-empty and writes are allowed; names are checked against the catalog
+   * at startup (see registerRouter).
+   */
+  writeTools: string[];
+  /** HMAC key for `poster_do` confirm tokens; set whenever `poster_do` is registered. */
+  confirmSecret: string | undefined;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -197,6 +226,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           confidenceHigh: env_.ROUTER_CONFIDENCE_HIGH,
           confidenceLow: env_.ROUTER_CONFIDENCE_LOW,
           maxResponseChars: env_.ROUTER_MAX_RESPONSE_CHARS,
+          writeTools: env_.POSTER_ROUTER_WRITE_TOOLS,
+          confirmSecret: env_.ROUTER_CONFIRM_SECRET,
         }
       : undefined,
   };

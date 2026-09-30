@@ -64,3 +64,10 @@ services:
         sync: false
       - key: AI_GATEWAY_API_KEY
         sync: false
+      # poster_do stays off: it needs POSTER_ALLOW_WRITE=true AND this allowlist (see README
+      # "Router mode"), e.g. poster_menu_update_dish,poster_storage_create_supply.
+      - key: POSTER_ROUTER_WRITE_TOOLS
+        sync: false
+      # Required once poster_do is on: >= 32 chars, `openssl rand -hex 32`.
+      - key: ROUTER_CONFIRM_SECRET
+        sync: false

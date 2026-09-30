@@ -39,12 +39,16 @@ interface SystemOneResponse {
   };
 }
 
-/** `options` maps tool name -> one-line rubric; at most 255 per the API. Throws on any failure. */
+/**
+ * `options` maps tool name -> one-line rubric; at most 255 per the API. `instructions` phrase the
+ * tool question (poster_do asks for a write tool). Throws on any failure.
+ */
 export async function routeWithJev(
   state: string,
   options: Record<string, string>,
   apiKey: string,
   model: string,
+  instructions = 'Which Poster POS read tool answers this question?',
 ): Promise<JevRoute> {
   const request = () =>
     fetch(ENDPOINT, {
@@ -56,7 +60,7 @@ export async function routeWithJev(
         questions: {
           tool: {
             type: 'choice',
-            instructions: 'Which Poster POS read tool answers this question?',
+            instructions,
             criteria: options,
           },
           is_write: {
