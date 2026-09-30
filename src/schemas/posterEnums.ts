@@ -11,8 +11,8 @@ import { z } from 'zod';
  *     them (1 = product, 2 = dish). So `type: 1` does not mean the same thing across writes.
  *   - Manufacture products are 1 = prepack, 2 = dish. Tech-card elements are 1 = ingredient,
  *     2 = prepack. Those two are one step apart in a normal workflow and disagree on both values.
- *   - storage.getStorageLeftovers filters with 1 = product / 4 = ingredient; getReportMovement
- *     filters with 1 = ingredient / 2 = product -- near-reversed, same parameter name.
+ *   - storage.getStorageLeftovers and getReportMovement agree on 1 = ingredient / 2 = product but
+ *     split dish, prepack and modifier differently -- same parameter name.
  *
  * Prose in a tool description cannot stop a caller reading a type out of one endpoint and posting
  * it to another. This module makes the mappings data instead: every enum is declared once as
@@ -82,13 +82,19 @@ export const TECH_CARD_ELEMENT_TYPE: PosterEnum = {
   values: { ingredient: 1, prepack: 2 },
 };
 
-/** storage.getStorageLeftovers `type` filter. */
+/**
+ * storage.getStorageLeftovers `type` filter, as the live API behaves -- NOT as documented (docs:
+ * 1 = product ... 4 = ingredient). Live, 2026-09: type=1 returned exactly the ingredient rows,
+ * type=4 returned nothing, so an "ingredient" filter emptied every stock question. 1 and 2 are
+ * verified against `ingredients_type`; 3 (dish) and 5 (prepack) are inferred from the item names
+ * each returned, and 4 (modifier) returned no rows at all.
+ */
 export const LEFTOVERS_FILTER_TYPE: PosterEnum = {
   label: 'leftovers type filter',
-  values: { product: 1, dish: 2, prepack: 3, ingredient: 4, modifier: 5 },
+  values: { ingredient: 1, product: 2, dish: 3, modifier: 4, prepack: 5 },
 };
 
-/** storage.getReportMovement `type` filter -- near-reversed against the leftovers filter. */
+/** storage.getReportMovement `type` filter -- agrees with the leftovers filter only on 1 and 2. */
 export const REPORT_MOVEMENT_FILTER_TYPE: PosterEnum = {
   label: 'movement report type filter',
   values: { ingredient: 1, product: 2, modifier: 3, dish: 4, prepack: 5 },
