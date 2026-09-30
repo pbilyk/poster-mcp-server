@@ -9,7 +9,6 @@ import { ConfigError } from './errors.js';
 import { startHttpServer } from './httpServer.js';
 import { logger, redactToken } from './logger.js';
 import { PosterClient } from './posterClient.js';
-import { registerRouter } from './router/router.js';
 import { allToolDefinitions, registerToolSearch, registerTools } from './tools/index.js';
 
 function readPackageVersion(): string {
@@ -41,7 +40,6 @@ async function main(): Promise<void> {
 
   // One place, so the stdio server and every per-request HTTP server expose the same tool set.
   function registerToolset(server: McpServer) {
-    if (config.router) return registerRouter(server, client, config, allToolDefinitions);
     return config.toolSearch
       ? registerToolSearch(server, client, config, allToolDefinitions)
       : registerTools(server, client, config, allToolDefinitions);
@@ -56,7 +54,7 @@ async function main(): Promise<void> {
 
   logger.info('Poster MCP server starting', {
     posterAccount: redactToken(config.posterApiToken),
-    toolMode: config.router ? 'router' : config.toolSearch ? 'search' : 'flat',
+    toolMode: config.toolSearch ? 'search' : 'flat',
     // In search mode the client sees two meta-tools; this counts what they can reach through
     // them, which is the number that matters when checking the write/delete flags took effect.
     toolsRegistered: 'searchable' in counts ? counts.searchable : counts.registered,

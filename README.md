@@ -127,58 +127,14 @@ boundary: with them unset the write tools aren't reachable at all, whatever the 
 Set `POSTER_TOOL_SEARCH=false` to register every enabled tool directly instead, for a client
 that prefers native per-tool schemas and can afford the context.
 
-### Router mode
-
-`POSTER_ROUTER=true` replaces the catalog with **one** tool, `poster_ask {question, context?}`,
-for clients where every round trip costs a frontier-model turn (e.g. a Slack assistant). Routing
-happens server-side, one read per question:
-
-1. TypeSafe's Jev picks among the enabled **read** tools and reports a calibrated confidence,
-   plus whether the question asks to change data (then `poster_ask` says it only reads, and
-   calls nothing).
-2. Confidence `>= ROUTER_CONFIDENCE_HIGH` takes Jev's pick; between the two thresholds the args
-   model chooses among Jev's top 3; below `ROUTER_CONFIDENCE_LOW` it asks one clarifying
-   question and calls nothing. If Jev is unreachable, the tool search ranker's top 8 go to the
-   args model instead.
-3. `ROUTER_ARGS_MODEL` (via Vercel AI Gateway) fills the arguments in one forced tool call; they
-   are validated against the tool's schema, with one retry carrying the errors.
-4. The Poster result goes through the same executor as every other mode, and the same model
-   condenses it to a Ukrainian answer of at most `ROUTER_MAX_RESPONSE_CHARS`, ending in
-   `джерело: <tool> (впевненість x.xx)`.
-
-Each question logs one `route_decision` audit line to stderr (question hash, Jev top 3, gate,
-tool, redacted args, sizes, per-step timings, token usage) -- no question text. Requires
-only `AI_GATEWAY_API_KEY` (Jev runs as `ROUTER_JEV_MODEL` through the gateway); see [`.env.example`](./.env.example). The
-[render.yaml](./render.yaml) blueprint deploys it as a second, read-only service,
-`poster-router`.
-
-**Writes: `poster_do`.** With `POSTER_ALLOW_WRITE=true` and a non-empty
-`POSTER_ROUTER_WRITE_TOOLS` allowlist (plus `ROUTER_CONFIRM_SECRET`, >= 32 chars), a second tool
-`poster_do {action, confirm_token?}` routes a change request the same way, over the allowlisted
-write tools only (unknown, read or delete tools in the list stop the server at startup; delete
-tools are never routable). If Jev is confident the request is a read, it points to `poster_ask`.
-
-1. Without `confirm_token` it only previews: tool, validated args, a short Ukrainian summary of
-   what will change, and a `confirm_token`. Nothing is sent to Poster.
-2. Called again with that `confirm_token`, it executes exactly the tool and args sealed in the
-   token; `action` is ignored on this call. The token is an HMAC-signed, self-contained payload,
-   valid 10 minutes and once only (used tokens are remembered in memory, so this assumes a single
-   instance). Tampered, expired, reused or no-longer-allowlisted tokens are refused with no call.
-
-Example allowlist: `poster_menu_update_dish,poster_menu_update_product` (stop-list via
-`visible`) and `poster_storage_create_supply` (stock in). Stock write-offs are delete-kind and
-so not routable. The args model fills one call from the request alone, so a tool that needs the
-record's current state (`poster_menu_update_dish` wants the full tech card and identity fields)
-only previews when the request spells them out; otherwise it answers that it could not fill the
-parameters. Each call logs one `route_decision` line with `phase` (`preview`/`execute`),
-tool, redacted args and `outcome`; the token is never logged.
-
-**Live smoke test.** Put `POSTER_API_TOKEN` and `AI_GATEWAY_API_KEY` in
-`.env.local` (gitignored), then run `npm run smoke:router`. It starts the server in router mode,
-asks five sample Ukrainian questions (or your own: `npm run smoke:router -- "питання"`), and
-prints each answer with its `route_decision` summary. `npm run smoke:router -- --do "сховай
-страву X"` prints a `poster_do` preview instead (needs the write env above) and never sends the
-token back, so nothing is written.
+**Jev-ranked search.** With `AI_GATEWAY_API_KEY` set, `poster_search_tools` asks TypeSafe's Jev
+(`POSTER_JEV_MODEL`, default `typesafe-ai/jev`, via Vercel AI Gateway) to rank every enabled tool
+against the query, and shows its probability on each hit (`p=.85`). It only suggests: the client
+still calls `poster_call_tool` / `poster_call_write_tool`, with the same gating. Any Jev error or
+its 10 s timeout falls back to the keyword ranker, same output. Each search logs one
+`tool_search` line to stderr (query hash, source `jev`/`ranker`, top 3, ms, Jev error) -- no
+query text. `npm run smoke:search [-- "запит"]` runs sample Ukrainian queries against your
+`.env.local` keys.
 
 ## Remote deployment
 

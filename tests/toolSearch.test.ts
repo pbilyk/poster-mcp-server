@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
 import type { PosterClient } from '../src/posterClient.js';
 import { registerToolSearch } from '../src/tools/toolSearch.js';
@@ -559,5 +559,109 @@ describe('registerToolSearch', () => {
     });
 
     expect(textOf(result)).toBe('[{"product_id":1,"cost":900}]');
+  });
+});
+
+describe('poster_search_tools with Jev', () => {
+  const jevConfig = (overrides: Partial<Config> = {}) =>
+    baseConfig({ jev: { apiKey: 'gw-key', model: 'typesafe-ai/jev' }, ...overrides });
+
+  function jevReturns(probabilities: Record<string, number>) {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ answers: { tool: { probabilities, confidence: 0.9 } } })),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('orders hits by Jev probability over every enabled tool', async () => {
+    const fetchMock = jevReturns({
+      poster_menu_get_products: 0.1,
+      poster_storage_get_leftovers: 0.85,
+      poster_clients_create_client: 0.05,
+    });
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig({ allowWrite: true }), allTools);
+
+    const text = await searchText(handlers, { query: 'скільки молока', limit: 2 });
+
+    expect([...text.matchAll(/^(poster_\w+) \[/gm)].map((m) => m[1])).toEqual([
+      'poster_storage_get_leftovers',
+      'poster_menu_get_products',
+    ]);
+    expect(text).toContain('p=.85');
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string,
+    ) as { state: string; questions: { tool: { criteria: Record<string, string> } } };
+    expect(body.state).toBe('скільки молока');
+    // Writes are enabled, deletes are not: the options are exactly what search can reach.
+    expect(Object.keys(body.questions.tool.criteria).sort()).toEqual([
+      'poster_clients_create_client',
+      'poster_menu_get_products',
+      'poster_storage_get_leftovers',
+    ]);
+  });
+
+  it('falls back to the keyword ranker when Jev errors', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { message: 'No access to this model' } }), {
+            status: 403,
+          }),
+        ),
+      ),
+    );
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+    const { server: plainServer, handlers: plainHandlers } = fakeServer();
+    registerToolSearch(plainServer, client, baseConfig(), allTools);
+
+    expect(await searchText(handlers, { query: 'products' })).toBe(
+      await searchText(plainHandlers, { query: 'products' }),
+    );
+  });
+
+  it('falls back to the keyword ranker when Jev times out', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new DOMException('timed out', 'TimeoutError'))),
+    );
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    expect(await searchNames(handlers, { query: 'products' })).toEqual([
+      'poster_menu_get_products',
+      'poster_storage_get_leftovers',
+    ]);
+  });
+
+  it('never calls Jev without a gateway key', async () => {
+    const fetchMock = jevReturns({});
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    await searchText(handlers, { query: 'products' });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a catalog larger than Jev accepts as options', () => {
+    const many = Array.from({ length: 256 }, (_, i) => ({ ...readTool, name: `poster_t_${i}` }));
+    const { server } = fakeServer();
+    const { client } = fakeClient();
+
+    expect(() => registerToolSearch(server, client, jevConfig(), many)).toThrow(/255/);
   });
 });

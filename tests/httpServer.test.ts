@@ -16,7 +16,6 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     requestTimeoutMs: 15_000,
     maxConcurrency: 4,
     toolSearch: false,
-    router: undefined,
     transport: 'http',
     httpAuthToken: AUTH_TOKEN,
     publicUrl: 'http://localhost:8080',

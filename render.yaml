@@ -37,37 +37,3 @@ services:
         sync: false
       # MCP_PUBLIC_URL (the OAuth issuer/resource URL) is intentionally not listed here: it falls
       # back to Render's own auto-provided RENDER_EXTERNAL_URL, so no manual entry is needed.
-
-  # Router mode: the same server exposing one `poster_ask` tool (see README "Router mode"). Its own
-  # MCP_HTTP_AUTH_TOKEN, so the two endpoints can be granted and revoked independently.
-  - type: web
-    name: poster-router
-    runtime: node
-    plan: starter
-    buildCommand: npm ci && npm run build
-    startCommand: node dist/index.js
-    healthCheckPath: /healthz
-    envVars:
-      - key: MCP_TRANSPORT
-        value: http
-      - key: POSTER_ROUTER
-        value: 'true'
-      - key: POSTER_ALLOW_WRITE
-        value: 'false'
-      - key: POSTER_ALLOW_DELETE
-        value: 'false'
-      - key: POSTER_AUDIT_LOG
-        value: 'false'
-      - key: POSTER_API_TOKEN
-        sync: false
-      - key: MCP_HTTP_AUTH_TOKEN
-        sync: false
-      - key: AI_GATEWAY_API_KEY
-        sync: false
-      # poster_do stays off: it needs POSTER_ALLOW_WRITE=true AND this allowlist (see README
-      # "Router mode"), e.g. poster_menu_update_dish,poster_storage_create_supply.
-      - key: POSTER_ROUTER_WRITE_TOOLS
-        sync: false
-      # Required once poster_do is on: >= 32 chars, `openssl rand -hex 32`.
-      - key: ROUTER_CONFIRM_SECRET
-        sync: false
