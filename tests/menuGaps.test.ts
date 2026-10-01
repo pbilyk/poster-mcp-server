@@ -463,6 +463,7 @@ describe('poster_menu_get_products name filter', () => {
       error?.message.indexOf('Еспресо') ?? -1,
     );
     expect(error?.message).toMatch(/menu's language/);
+    expect(error?.message).toMatch(/ask the user to clarify/);
   });
 
   // Real names from a production menu where "різотто" missed and suggestions were noise.
@@ -526,6 +527,7 @@ describe('poster_menu_get_products name filter', () => {
     { product_id: '1907', product_name: 'Песто, 30 г' },
     { product_id: '1757', product_name: 'Постер квадратний' },
     { product_id: '1636', product_name: 'Паска з фісташкою, 300 г' },
+    { product_id: '1624', product_name: 'Паска (веган) від Середи' },
     ...realMenu,
   ];
 
@@ -541,6 +543,16 @@ describe('poster_menu_get_products name filter', () => {
     const ids = ((await run({ name: 'апсти' }, pastaMenu)) as typeof pastaMenu).map(
       (p) => p.product_id,
     );
+    for (const pasta of ['1495', '1496', '1510']) {
+      expect(ids.indexOf(pasta)).toBeLessThan(ids.indexOf('495'));
+    }
+  });
+
+  it('relaxes the typo budget only when nothing else matched: "апс" finds the pastas', async () => {
+    const ids = ((await run({ name: 'апс' }, pastaMenu)) as typeof pastaMenu).map(
+      (p) => p.product_id,
+    );
+    expect(ids).toEqual(expect.arrayContaining(['1495', '1496', '1510']));
     for (const pasta of ['1495', '1496', '1510']) {
       expect(ids.indexOf(pasta)).toBeLessThan(ids.indexOf('495'));
     }
