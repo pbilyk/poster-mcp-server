@@ -558,6 +558,33 @@ describe('poster_menu_get_products name filter', () => {
     }
   });
 
+  it('tags typo matches with the name word they matched, as the name spells it', async () => {
+    const out = (await run({ name: 'апсти' }, pastaMenu)) as Record<string, unknown>[];
+    const matched = (id: string) => out.find((p) => p.product_id === id)?.matched;
+    expect([matched('1495'), matched('1496'), matched('1510')]).toEqual([
+      'Паста',
+      'паста',
+      'паста',
+    ]);
+    const [risotto] = (await run({ name: 'ризотто' }, realMenu)) as Record<string, unknown>[];
+    expect(risotto?.matched).toBe('Ризото');
+  });
+
+  it('leaves exact substring hits untagged', async () => {
+    const out = (await run({ name: 'паста' }, pastaMenu)) as Record<string, unknown>[];
+    const row = (id: string) => out.find((p) => p.product_id === id);
+    for (const id of ['1495', '1496', '1510']) expect(row(id)).not.toHaveProperty('matched');
+    expect(row('1050')?.matched).toBe('Пастуший');
+  });
+
+  it('joins multi-word typo matches in query order', async () => {
+    const [risotto] = (await run({ name: 'пармезан різотто' }, realMenu)) as Record<
+      string,
+      unknown
+    >[];
+    expect(risotto?.matched).toBe('пармезаном Ризото');
+  });
+
   it('says the menu is empty instead of listing suggestions', async () => {
     await expect(run({ name: 'cold brew' }, [])).rejects.toThrow(/returned no products/);
   });

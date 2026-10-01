@@ -57,6 +57,11 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
    * `createToolExecutor`), for list endpoints whose full rows would flood the model's context.
    */
   defaultFields?: readonly string[];
+  /**
+   * Columns kept whenever a record carries them, through `defaultFields` and explicit `fields`
+   * alike: annotations the tool adds (e.g. `matched` on a typo hit) that the caller must not lose.
+   */
+  keepFields?: readonly string[];
 }
 
 /** A `ToolDefinition` with its input type erased, for storage in a heterogeneous registry array. */

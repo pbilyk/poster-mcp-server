@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
 import { PosterApiError } from '../src/errors.js';
 import type { PosterClient } from '../src/posterClient.js';
-import { registerTools } from '../src/tools/registry.js';
+import { createToolExecutor, registerTools } from '../src/tools/registry.js';
 import { menuTools } from '../src/tools/menu.js';
 import { defineTool } from '../src/tools/types.js';
 
@@ -225,5 +225,38 @@ describe('registerTools default fields', () => {
     expect(JSON.parse(result.content[0]!.text)).toEqual([
       { product_id: '1', product_name: 'Латте', category_name: 'Кава', type: '2' },
     ]);
+  });
+
+  const fuzzyMenu = () =>
+    fakeClient(() =>
+      Promise.resolve([
+        { product_id: '1', product_name: 'Паста з песто', category_name: 'Паста', type: '2' },
+      ]),
+    );
+  const getProducts = () => menuTools.find((def) => def.name === 'poster_menu_get_products')!;
+  const rows = (result: unknown) =>
+    JSON.parse((result as { content: { text: string }[] }).content[0]!.text) as unknown;
+
+  it('keeps `matched` on typo rows through the slim default', async () => {
+    const run = createToolExecutor(getProducts(), fuzzyMenu(), baseConfig());
+    expect(rows(await run({ name: 'апсти' }))).toEqual([
+      {
+        product_id: '1',
+        product_name: 'Паста з песто',
+        category_name: 'Паста',
+        type: '2',
+        matched: 'Паста',
+      },
+    ]);
+  });
+
+  it('keeps `matched` on typo rows even when explicit fields leave it out', async () => {
+    const run = createToolExecutor(getProducts(), fuzzyMenu(), baseConfig(), ['product_id']);
+    expect(rows(await run({ name: 'апсти' }))).toEqual([{ product_id: '1', matched: 'Паста' }]);
+  });
+
+  it('still refuses explicit fields that match nothing, `matched` aside', async () => {
+    const run = createToolExecutor(getProducts(), fuzzyMenu(), baseConfig(), ['bogus']);
+    expect(await run({ name: 'апсти' })).toMatchObject({ isError: true });
   });
 });
