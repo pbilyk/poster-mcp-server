@@ -308,21 +308,27 @@ const nameWords = (name: string | undefined) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 
-function levenshtein(a: string, b: string): number {
-  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+/** Optimal string alignment distance: Levenshtein where swapping two adjacent letters is one edit. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
   for (let i = 1; i <= a.length; i++) {
-    const row = [i];
     for (let j = 1; j <= b.length; j++) {
-      row[j] = Math.min(
-        prev[j]! + 1,
-        row[j - 1]! + 1,
-        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+      }
     }
-    prev = row;
   }
-  return prev[b.length]!;
+  return d[a.length]![b.length]!;
 }
+
+/**
+ * Drops one trailing vowel or soft ending from a 4+ letter word, so an inflected query ("пасти",
+ * "пасту") compares by its stem "паст". Runs after nameWords folding, so і/є are already и/е.
+ */
+const stem = (word: string) => (word.length >= 4 ? word.replace(/[аиуеояюйь]$/, '') : word);
 
 /**
  * Typos a query word may carry and still match. Two only from 7 letters: at 6, two edits already
@@ -342,7 +348,7 @@ function wordDistance(q: string, words: string[]): number {
     if (w.includes(q)) return 0;
     const shortest = Math.min(q.length, w.length);
     for (let len = shortest; len <= Math.min(q.length + 1, w.length); len++) {
-      best = Math.min(best, levenshtein(q, w.slice(0, len)));
+      best = Math.min(best, editDistance(q, w.slice(0, len)));
     }
   }
   return best;
@@ -358,20 +364,30 @@ type RawMenuProduct = { product_id?: string | number; product_name?: string };
  */
 function filterProductsByName(result: unknown, query: string): unknown {
   const products = Array.isArray(result) ? (result as RawMenuProduct[]) : [];
-  const needles = nameWords(query);
-  // ponytail: O(products x words x prefixes) Levenshtein per call, fine for ~800 rows; index the
+  // ponytail: O(products x words x prefixes) edit distance per call, fine for ~800 rows; index the
   // menu if it grows by orders of magnitude.
-  const scored = products.map((p) => {
-    const words = nameWords(p.product_name);
-    const distances = needles.map((q) => wordDistance(q, words));
-    return {
-      p,
-      fits: distances.every((d, i) => d <= typoBudget(needles[i]!)),
-      typos: distances.reduce((a, b) => a + b, 0),
-      closeness: distances.reduce((sum, d, i) => sum + d / needles[i]!.length, 0),
-    };
-  });
-  const matches = scored.filter((s) => s.fits).sort((a, b) => a.typos - b.typos);
+  const score = (queryWords: string[]) =>
+    products.map((p) => {
+      const words = nameWords(p.product_name);
+      const distances = queryWords.map((q) => wordDistance(q, words));
+      return {
+        p,
+        words: words.length,
+        fits: distances.every((d, i) => d <= typoBudget(queryWords[i]!)),
+        typos: distances.reduce((a, b) => a + b, 0),
+        closeness: distances.reduce((sum, d, i) => sum + d / queryWords[i]!.length, 0),
+      };
+    });
+  // Fewer typos first, then shorter names: on a tie the name with fewer extra words is the closer
+  // match ("Паста з песто" before a wine whose region is one edit away).
+  const matching = (s: ReturnType<typeof score>) =>
+    s.filter((m) => m.fits).sort((a, b) => a.typos - b.typos || a.words - b.words);
+  const needles = nameWords(query);
+  const scored = score(needles);
+  // Stems only as a fallback: the shorter stem widens the prefix window, and "ризот" is one
+  // insertion from "ризнот" in "різнотравʼя", so stemming every query would add noise.
+  let matches = matching(scored);
+  if (matches.length === 0) matches = matching(score(needles.map(stem)));
   if (matches.length > 0) return matches.map((s) => s.p);
   if (products.length === 0) {
     throw new ToolInputError(
@@ -473,9 +489,8 @@ export const menuTools = [
     name: 'poster_menu_get_products',
     title: 'List menu products and dishes',
     description:
-      'Lists menu products and dishes matching `name` or `category_id` (one is required; `all: ' +
-      'true` for the whole menu). Each row is product_id, product_name, category_name and type ' +
-      '(1 = semi-finished, 2 = dish, 3 = product) unless you pass poster_call_tool "fields" for ' +
+      'Lists menu products and dishes matching `name` or `category_id` (one is required). Each ' +
+      'row is product_id, product_name, category_name and type (1 = semi-finished, 2 = dish, 3 = product) unless you pass poster_call_tool "fields" for ' +
       'other columns, e.g. menu_category_id, spots (per-spot price), price, cost, ' +
       "modifications, group_modifications, ingredients, workshop, hidden. For one item's full " +
       'detail use poster_menu_get_product.',
@@ -489,7 +504,8 @@ export const menuTools = [
         .optional()
         .describe(
           'Restrict results to plain products or manufactured dishes. Sent to Poster as ' +
-            "type=products or type=batchtickets (Poster silently ignores 'dishes').",
+            "type=products or type=batchtickets (Poster silently ignores 'dishes'). Not a filter " +
+            'on its own: combine with name or category_id.',
         ),
       name: z
         .string()
@@ -501,20 +517,12 @@ export const menuTools = [
             'order, і/и look-alikes folded, a typo or two forgiven. Menu names are usually ' +
             'Ukrainian; no match returns an error listing the closest names.',
         ),
-      all: z
-        .boolean()
-        .optional()
-        .default(false)
-        .describe(
-          'Return the whole menu (~hundreds of rows) when neither name nor category_id fits. The ' +
-            'expensive last resort; `type` alone does not count as a filter.',
-        ),
     },
     defaultFields: ['product_id', 'product_name', 'category_name', 'type'],
     // Refuses an unfiltered call before the menu is fetched, handing back the categories to pick
     // from: models otherwise pull all ~800 rows, then fetch the few they wanted one by one.
     preload: async (input, client) => {
-      if (input.name !== undefined || input.category_id !== undefined || input.all) return;
+      if (input.name !== undefined || input.category_id !== undefined) return;
       const categories = await client.call<
         { category_id?: string | number; category_name?: string }[]
       >({ method: 'menu.getCategories', httpMethod: 'GET' });
@@ -522,8 +530,8 @@ export const menuTools = [
         ? categories.map((c) => `${c.category_id} ${c.category_name}`).join('; ')
         : '';
       throw new ToolInputError(
-        'poster_menu_get_products needs a filter: retry with category_id or name, or all: true ' +
-          `for the whole menu (expensive). Categories (id name): ${list}`,
+        'poster_menu_get_products needs a filter: retry with category_id or name. ' +
+          `Categories (id name): ${list}`,
       );
     },
     buildRequest: (input) => ({
