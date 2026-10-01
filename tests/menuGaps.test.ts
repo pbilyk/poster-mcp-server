@@ -451,17 +451,64 @@ describe('poster_menu_get_products name filter', () => {
   });
 
   it('throws, listing the closest names with ids, when nothing matches', async () => {
-    const error = await run({ name: 'cold brews' }).then(
+    const error = await run({ name: 'iced brew' }).then(
       () => undefined,
       (e: unknown) => e as Error,
     );
     expect(error?.name).toBe('ToolInputError');
-    expect(error?.message).toMatch(/no product name contains "cold brews"/i);
+    expect(error?.message).toMatch(/no product name contains "iced brew"/i);
     expect(error?.message).toMatch(/^.*"Cold brew lemonade" \(product_id 4\)/m);
     expect(error?.message.indexOf('Cold brew lemonade')).toBeLessThan(
       error?.message.indexOf('Еспресо') ?? -1,
     );
     expect(error?.message).toMatch(/menu's language/);
+  });
+
+  // Real names from a production menu where "різотто" missed and suggestions were noise.
+  const realMenu = [
+    { product_id: '1663', product_name: 'Ризото зі спаржевою квасолею, цукіні та пармезаном' },
+    { product_id: '10', product_name: 'Шу екзотичне' },
+    { product_id: '11', product_name: 'Фото-листівка' },
+    { product_id: '12', product_name: 'Дріпи' },
+    { product_id: '13', product_name: 'Мед Гірське різнотравʼя, 350г' },
+    { product_id: '14', product_name: 'Капучино' },
+    { product_id: '15', product_name: 'Картопля фрі' },
+    { product_id: '16', product_name: 'Кава по-віденськи' },
+  ];
+
+  it.each(['ризото', 'різотто', 'ризотто', 'різото', 'рисотто'])(
+    'tolerates typos and і/и look-alikes: "%s" finds the risotto',
+    async (name) => {
+      const out = (await run({ name }, realMenu)) as typeof realMenu;
+      expect(out.map((p) => p.product_id)).toEqual(['1663']);
+    },
+  );
+
+  it('needs every query word, matched per word in any order', async () => {
+    const out = (await run({ name: 'пармезан різото' }, realMenu)) as typeof realMenu;
+    expect(out.map((p) => p.product_id)).toEqual(['1663']);
+  });
+
+  it('does not fuzz a short query onto unrelated words', async () => {
+    const out = (await run({ name: 'кава' }, realMenu)) as typeof realMenu;
+    expect(out.map((p) => p.product_id)).toEqual(['16']);
+  });
+
+  it('ranks substring hits before fuzzy hits', async () => {
+    const coffees = [
+      { product_id: '1', product_name: 'Лате' },
+      { product_id: '2', product_name: 'Латте' },
+    ];
+    const out = (await run({ name: 'латте' }, coffees)) as typeof coffees;
+    expect(out.map((p) => p.product_id)).toEqual(['2', '1']);
+  });
+
+  it('suggests by per-word edit distance, not incidental bigrams', async () => {
+    const error = await run({ name: 'різотто грибне' }, [...realMenu].reverse()).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(error?.message).toMatch(/Closest names: "Ризото зі спаржевою/);
   });
 
   it('says the menu is empty instead of listing suggestions', async () => {

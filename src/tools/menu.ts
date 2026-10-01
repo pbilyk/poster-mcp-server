@@ -287,50 +287,101 @@ function requireModifier(group: DishModificationGroup, id: number) {
   return modifier;
 }
 
-/** Lowercased, trimmed, whitespace-collapsed: the form product-name matching compares. */
-const normalizeName = (name: string | undefined) =>
-  (name ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+/** Ukrainian/Russian look-alikes typed interchangeably ("різотто" vs "ризото"); '' drops apostrophes. */
+const lookAlikes: Record<string, string> = {
+  і: 'и',
+  ї: 'и',
+  ы: 'и',
+  є: 'е',
+  э: 'е',
+  ё: 'е',
+  ʼ: '',
+  "'": '',
+  '’': '',
+};
 
-/** Character-bigram Dice similarity, 0..1 -- enough to rank "colld brew" near "Cold brew". */
-function nameSimilarity(a: string, b: string): number {
-  const bigrams = (s: string) => Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2));
-  const left = bigrams(a);
-  const right = bigrams(b);
-  if (left.length === 0 || right.length === 0) return 0;
-  const pool = [...right];
-  let shared = 0;
-  for (const gram of left) {
-    const at = pool.indexOf(gram);
-    if (at >= 0) {
-      shared++;
-      pool.splice(at, 1);
+/** Lowercased, look-alikes folded, split into letter/digit words: the form name matching compares. */
+const nameWords = (name: string | undefined) =>
+  (name ?? '')
+    .toLowerCase()
+    .replace(/[іїыєэёʼ'’]/g, (c) => lookAlikes[c]!)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+function levenshtein(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(
+        prev[j]! + 1,
+        row[j - 1]! + 1,
+        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    prev = row;
+  }
+  return prev[b.length]!;
+}
+
+/**
+ * Typos a query word may carry and still match. Two only from 7 letters: at 6, two edits already
+ * turn "ризото" into "ризнот" from "різнотравʼя".
+ */
+const typoBudget = (word: string) => (word.length <= 3 ? 0 : word.length <= 6 ? 1 : 2);
+
+/**
+ * How far query word `q` is from the closest word of a name: 0 when a word contains it, else the
+ * best edit distance to a word prefix q's length or one longer ("ризото" vs "ризотт" from
+ * "ризотто"), or the whole word when it is shorter. Never a shorter prefix: "ква" from "квасолею"
+ * is one edit from "кава".
+ */
+function wordDistance(q: string, words: string[]): number {
+  let best = q.length;
+  for (const w of words) {
+    if (w.includes(q)) return 0;
+    const shortest = Math.min(q.length, w.length);
+    for (let len = shortest; len <= Math.min(q.length + 1, w.length); len++) {
+      best = Math.min(best, levenshtein(q, w.slice(0, len)));
     }
   }
-  return (2 * shared) / (left.length + right.length);
+  return best;
 }
 
 type RawMenuProduct = { product_id?: string | number; product_name?: string };
 
 /**
- * Narrows a menu.getProducts list to names containing `query`. An empty result is refused rather
+ * Narrows a menu.getProducts list to names where every query word is in some name word, allowing a
+ * typo or two (typoBudget); substring hits rank before fuzzy ones. An empty result is refused rather
  * than returned: menus are mostly Ukrainian while callers often search in English, and a bare `[]`
  * reads as "no such product" when the model should retry with a name from the menu.
  */
 function filterProductsByName(result: unknown, query: string): unknown {
   const products = Array.isArray(result) ? (result as RawMenuProduct[]) : [];
-  const needle = normalizeName(query);
-  const matches = products.filter((p) => normalizeName(p.product_name).includes(needle));
-  if (matches.length > 0) return matches;
+  const needles = nameWords(query);
+  // ponytail: O(products x words x prefixes) Levenshtein per call, fine for ~800 rows; index the
+  // menu if it grows by orders of magnitude.
+  const scored = products.map((p) => {
+    const words = nameWords(p.product_name);
+    const distances = needles.map((q) => wordDistance(q, words));
+    return {
+      p,
+      fits: distances.every((d, i) => d <= typoBudget(needles[i]!)),
+      typos: distances.reduce((a, b) => a + b, 0),
+      closeness: distances.reduce((sum, d, i) => sum + d / needles[i]!.length, 0),
+    };
+  });
+  const matches = scored.filter((s) => s.fits).sort((a, b) => a.typos - b.typos);
+  if (matches.length > 0) return matches.map((s) => s.p);
   if (products.length === 0) {
     throw new ToolInputError(
       `No product name contains "${query}": Poster returned no products for these filters.`,
     );
   }
-  // ponytail: bigram ranking cannot bridge scripts ("cold brew" vs "Колд брю"); add
-  // transliteration if cross-script misses keep costing retries.
-  const closest = products
-    .map((p) => ({ p, score: nameSimilarity(needle, normalizeName(p.product_name)) }))
-    .sort((a, b) => b.score - a.score)
+  // ponytail: edit distance cannot bridge scripts ("risotto" vs "Ризото"); add transliteration if
+  // cross-script misses keep costing retries.
+  const closest = scored
+    .sort((a, b) => a.closeness - b.closeness)
     .slice(0, 5)
     .map(({ p }) => `"${p.product_name ?? ''}" (product_id ${p.product_id ?? '?'})`);
   throw new ToolInputError(
@@ -443,8 +494,9 @@ export const menuTools = [
         .min(1)
         .optional()
         .describe(
-          'Case-insensitive substring of product_name, matched after Poster responds. Menu names ' +
-            'are usually Ukrainian; no match returns an error listing the closest names.',
+          'Words to find in product_name, matched after Poster responds: case-insensitive, any ' +
+            'order, і/и look-alikes folded, a typo or two forgiven. Menu names are usually ' +
+            'Ukrainian; no match returns an error listing the closest names.',
         ),
     },
     buildRequest: (input) => ({
