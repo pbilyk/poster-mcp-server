@@ -825,17 +825,20 @@ describe('poster_menu_get_products through the router', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it('refuses {} with the category list and never fetches products', async () => {
-    const { run, call } = setup();
-    const result = (await run({ arguments: {} })) as { isError?: boolean };
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain('5 Кава');
-    expect(call.mock.calls.map(([a]) => (a as { method: string }).method)).toEqual([
-      'menu.getCategories',
-    ]);
-  });
+  it.each([{}, { all: true }])(
+    'refuses %j with the category list and never fetches products',
+    async (args) => {
+      const { run, call } = setup();
+      const result = (await run({ arguments: args })) as { isError?: boolean };
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('5 Кава');
+      expect(call.mock.calls.map(([a]) => (a as { method: string }).method)).toEqual([
+        'menu.getCategories',
+      ]);
+    },
+  );
 
-  it.each([{ all: true }, { category_id: 5 }, { name: 'колд брю' }])(
+  it.each([{ category_id: 5 }, { name: 'колд брю' }])(
     'returns slim columns for %j',
     async (args) => {
       const { run } = setup();
@@ -848,7 +851,7 @@ describe('poster_menu_get_products through the router', () => {
   it('returns exactly the requested fields, including ones outside the slim set', async () => {
     const { run } = setup();
     const out = JSON.parse(
-      textOf(await run({ arguments: { all: true }, fields: ['product_id', 'price'] })),
+      textOf(await run({ arguments: { category_id: 5 }, fields: ['product_id', 'price'] })),
     ) as unknown;
     expect(out).toEqual(products.map((p) => ({ product_id: p.product_id, price: p.price })));
   });
@@ -856,9 +859,9 @@ describe('poster_menu_get_products through the router', () => {
   it('records the router fields in the audit entry', async () => {
     const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
     const { run } = setup({ auditLog: true });
-    await run({ arguments: { all: true }, fields: ['price'] });
+    await run({ arguments: { category_id: 5 }, fields: ['price'] });
     const [message, entry] = audit.mock.calls[0]!;
     expect(message).toBe('tool_call');
-    expect(entry).toMatchObject({ input: { all: true }, fields: ['price'] });
+    expect(entry).toMatchObject({ input: { category_id: 5 }, fields: ['price'] });
   });
 });

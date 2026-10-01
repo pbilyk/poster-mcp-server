@@ -541,14 +541,14 @@ describe('poster_menu_get_products narrowing guard', () => {
       expect(error?.message).toContain('5 Кава');
       expect(error?.message).toContain('6 Лимонади');
       expect(error?.message).toMatch(/category_id/);
-      expect(error?.message).toMatch(/all: ?true/);
+      expect(error?.message).not.toMatch(/\ball\b/);
       expect(error?.message).not.toContain('fiscal');
       expect(call).toHaveBeenCalledTimes(1);
       expect(call).toHaveBeenCalledWith({ method: 'menu.getCategories', httpMethod: 'GET' });
     },
   );
 
-  it.each([{ category_id: 5 }, { name: 'кава' }, { all: true }])(
+  it.each([{ category_id: 5 }, { name: 'кава' }])(
     'lets %j through without an extra call',
     async (input) => {
       const { client, call } = clientWith();
