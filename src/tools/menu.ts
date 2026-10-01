@@ -366,14 +366,14 @@ function filterProductsByName(result: unknown, query: string): unknown {
   const products = Array.isArray(result) ? (result as RawMenuProduct[]) : [];
   // ponytail: O(products x words x prefixes) edit distance per call, fine for ~800 rows; index the
   // menu if it grows by orders of magnitude.
-  const score = (queryWords: string[]) =>
+  const score = (queryWords: string[], slack = 0) =>
     products.map((p) => {
       const words = nameWords(p.product_name);
       const distances = queryWords.map((q) => wordDistance(q, words));
       return {
         p,
         words: words.length,
-        fits: distances.every((d, i) => d <= typoBudget(queryWords[i]!)),
+        fits: distances.every((d, i) => d <= typoBudget(queryWords[i]!) + slack),
         typos: distances.reduce((a, b) => a + b, 0),
         closeness: distances.reduce((sum, d, i) => sum + d / queryWords[i]!.length, 0),
       };
@@ -388,6 +388,9 @@ function filterProductsByName(result: unknown, query: string): unknown {
   // insertion from "ризнот" in "різнотравʼя", so stemming every query would add noise.
   let matches = matching(scored);
   if (matches.length === 0) matches = matching(score(needles.map(stem)));
+  // Last resort, one more typo per word: lets a 3-letter "апс" reach "паста" rather than send the
+  // caller off scanning every category.
+  if (matches.length === 0) matches = matching(score(needles, 1));
   if (matches.length > 0) return matches.map((s) => s.p);
   if (products.length === 0) {
     throw new ToolInputError(
@@ -402,7 +405,8 @@ function filterProductsByName(result: unknown, query: string): unknown {
     .map(({ p }) => `"${p.product_name ?? ''}" (product_id ${p.product_id ?? '?'})`);
   throw new ToolInputError(
     `No product name contains "${query}". Closest names: ${closest.join(', ')}. Retry with one ` +
-      "of these, or search in the menu's language (names are often Ukrainian).",
+      "of these, or search in the menu's language (names are often Ukrainian). If none of these " +
+      'fit, ask the user to clarify -- do not scan categories or open products one by one.',
   );
 }
 
