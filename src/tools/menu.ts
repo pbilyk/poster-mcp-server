@@ -308,7 +308,10 @@ const nameTokens = (name: string | undefined) =>
 const nameWords = (name: string | undefined) =>
   nameTokens(name).map((w) => w.toLowerCase().replace(/[іїыєэёʼ'’]/g, (c) => lookAlikes[c]!));
 
-/** Optimal string alignment distance: Levenshtein where swapping two adjacent letters is one edit. */
+/**
+ * Optimal string alignment distance: Levenshtein where swapping two adjacent letters costs half an
+ * edit, so "апст" is closer to "паст" (swap) than to "авст" (wrong letter). Distances are fractional.
+ */
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j++) d[0]![j] = j;
@@ -317,7 +320,7 @@ function editDistance(a: string, b: string): number {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
       d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
       if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+        d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 0.5);
       }
     }
   }
@@ -355,6 +358,34 @@ function wordDistance(q: string, words: string[]): { d: number; word: number } {
   return best;
 }
 
+/** Distinct category_ids a name-less get_products may touch within SCAN_WINDOW_MS. */
+const SCAN_LIMIT = 5;
+const SCAN_WINDOW_MS = 60_000;
+// ponytail: process-wide, not per client, and a restart resets it -- fine for a single operator;
+// key it by client/session if the server ever serves several at once.
+const scannedCategories = new Map<number, number>();
+
+/** Test hook: forgets every category seen, so each test starts with an empty window. */
+export const resetCategoryScan = () => scannedCategories.clear();
+
+/**
+ * Refuses a model walking the menu category by category (it did ~75 calls after doubting a name
+ * hit) once it opens more than SCAN_LIMIT new categories in the window; a repeat is always fine.
+ */
+function noteCategoryScan(categoryId: number) {
+  const now = Date.now();
+  for (const [id, at] of scannedCategories) {
+    if (now - at > SCAN_WINDOW_MS) scannedCategories.delete(id);
+  }
+  if (!scannedCategories.has(categoryId) && scannedCategories.size >= SCAN_LIMIT) {
+    throw new ToolInputError(
+      'You are scanning the menu category by category. Stop and ask the user what they mean, ' +
+        'or search by name.',
+    );
+  }
+  scannedCategories.set(categoryId, now);
+}
+
 type RawMenuProduct = { product_id?: string | number; product_name?: string };
 
 /**
@@ -386,9 +417,15 @@ function filterProductsByName(result: unknown, query: string): unknown {
       };
     });
   // Fewer typos first, then shorter names: on a tie the name with fewer extra words is the closer
-  // match ("Паста з песто" before a wine whose region is one edit away).
-  const matching = (s: ReturnType<typeof score>) =>
-    s.filter((m) => m.fits).sort((a, b) => a.typos - b.typos || a.words - b.words);
+  // match. Substring hits (0 typos) always stay; of the fuzzy ones only the closest tier does, so
+  // "апсти" returns the pastas a swap away, not the wines ("Австрія") a wrong letter away.
+  // ponytail: a slightly-worse right answer is hidden behind a closer wrong one; `matched` and the
+  // no-match suggestions are the mitigation. Return a second tier if that starts costing retries.
+  const matching = (s: ReturnType<typeof score>) => {
+    const fits = s.filter((m) => m.fits).sort((a, b) => a.typos - b.typos || a.words - b.words);
+    const bestFuzzy = fits.find((m) => m.typos > 0)?.typos;
+    return fits.filter((m) => m.typos === 0 || m.typos === bestFuzzy);
+  };
   const scored = score(needles);
   // Stems only as a fallback: the shorter stem widens the prefix window, and "ризот" is one
   // insertion from "ризнот" in "різнотравʼя", so stemming every query would add noise.
@@ -537,6 +574,9 @@ export const menuTools = [
     // Refuses an unfiltered call before the menu is fetched, handing back the categories to pick
     // from: models otherwise pull all ~800 rows, then fetch the few they wanted one by one.
     preload: async (input, client) => {
+      if (input.name === undefined && input.category_id !== undefined) {
+        noteCategoryScan(input.category_id);
+      }
       if (input.name !== undefined || input.category_id !== undefined) return;
       const categories = await client.call<
         { category_id?: string | number; category_name?: string }[]
