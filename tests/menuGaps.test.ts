@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PosterClient } from '../src/posterClient.js';
-import { menuTools } from '../src/tools/menu.js';
+import { menuTools, resetCategoryScan } from '../src/tools/menu.js';
 import type { ErasedToolDefinition } from '../src/tools/types.js';
 
 function find(name: string): ErasedToolDefinition {
@@ -522,6 +522,11 @@ describe('poster_menu_get_products name filter', () => {
     },
     { product_id: '1496', product_name: 'паста з песто та пармезаном' },
     { product_id: '1510', product_name: 'Bolt| паста з песто та пармезаном' },
+    { product_id: '1511', product_name: 'Bolt| паста з томатним соусом та страчателлою ' },
+    {
+      product_id: '1217',
+      product_name: 'Вино Naked Orange, Heinrich (Австралія), оранж, 125мл',
+    },
     { product_id: '1050', product_name: 'Пастуший пиріг' },
     { product_id: '124', product_name: 'Паштел класичний' },
     { product_id: '1907', product_name: 'Песто, 30 г' },
@@ -539,13 +544,13 @@ describe('poster_menu_get_products name filter', () => {
     },
   );
 
-  it('ranks the pastas before a wine one edit away for "апсти"', async () => {
+  // "апст" -> "паст" is a transposition (0.5), "апст" -> "авст" a substitution (1): only the
+  // cheaper tier comes back, so the wines one letter off stay out.
+  it('returns only the best fuzzy tier for "апсти": pastas, no wines', async () => {
     const ids = ((await run({ name: 'апсти' }, pastaMenu)) as typeof pastaMenu).map(
       (p) => p.product_id,
     );
-    for (const pasta of ['1495', '1496', '1510']) {
-      expect(ids.indexOf(pasta)).toBeLessThan(ids.indexOf('495'));
-    }
+    expect(ids).toEqual(['1050', '1496', '1495', '1510', '1511']);
   });
 
   it('relaxes the typo budget only when nothing else matched: "апс" finds the pastas', async () => {
@@ -553,9 +558,8 @@ describe('poster_menu_get_products name filter', () => {
       (p) => p.product_id,
     );
     expect(ids).toEqual(expect.arrayContaining(['1495', '1496', '1510']));
-    for (const pasta of ['1495', '1496', '1510']) {
-      expect(ids.indexOf(pasta)).toBeLessThan(ids.indexOf('495'));
-    }
+    expect(ids).not.toContain('495');
+    expect(ids).not.toContain('1217');
   });
 
   it('tags typo matches with the name word they matched, as the name spells it', async () => {
@@ -629,6 +633,33 @@ describe('poster_menu_get_products narrowing guard', () => {
       expect(call).not.toHaveBeenCalled();
     },
   );
+
+  describe('category scan limit', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      resetCategoryScan();
+    });
+    afterEach(() => vi.useRealTimers());
+
+    const get = (input: Record<string, unknown>) =>
+      tool.preload!(schema.parse(input), clientWith().client);
+
+    it('allows five distinct categories and repeats, refuses a sixth until the window passes', async () => {
+      for (const id of [1, 2, 3, 4, 5]) await get({ category_id: id });
+      await get({ category_id: 3 });
+      await get({ name: 'кава', category_id: 9 });
+      const error = await get({ category_id: 6 }).then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+      expect(error?.name).toBe('ToolInputError');
+      expect(error?.message).toMatch(/scanning the menu category by category/);
+      expect(error?.message).toMatch(/ask the user/);
+
+      vi.advanceTimersByTime(61_000);
+      await get({ category_id: 6 });
+    });
+  });
 
   it('defaults to the four slim columns', () => {
     expect(tool.defaultFields).toEqual(['product_id', 'product_name', 'category_name', 'type']);
