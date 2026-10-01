@@ -35,6 +35,7 @@ function toSafeErrorMessage(error: unknown): string {
 function projectFields(
   result: unknown,
   fields: readonly string[],
+  keep: readonly string[] = [],
 ): { ok: true; value: unknown } | { ok: false; message: string } {
   const wanted = new Set(fields);
   const keysSeen = new Set<string>();
@@ -48,6 +49,9 @@ function projectFields(
       if (wanted.has(key)) {
         picked[key] = value;
         matched = true;
+      } else if (keep.includes(key)) {
+        // Kept but not counted: a projection naming only unknown fields is still an error.
+        picked[key] = value;
       }
     }
     return picked;
@@ -104,9 +108,9 @@ export function createToolExecutor(
       // response it cannot project (an empty list) passes through rather than as an error.
       let mapped: ReturnType<typeof projectFields> = { ok: true, value: result };
       if (explicit) {
-        mapped = projectFields(result, fields);
+        mapped = projectFields(result, fields, def.keepFields);
       } else if (def.defaultFields) {
-        const slim = projectFields(result, def.defaultFields);
+        const slim = projectFields(result, def.defaultFields, def.keepFields);
         if (slim.ok) mapped = slim;
       }
 

@@ -300,13 +300,13 @@ const lookAlikes: Record<string, string> = {
   '’': '',
 };
 
-/** Lowercased, look-alikes folded, split into letter/digit words: the form name matching compares. */
+/** A name's letter/digit words as written, apostrophes kept inside them ("різнотравʼя"). */
+const nameTokens = (name: string | undefined) =>
+  (name ?? '').split(/[^\p{L}\p{N}ʼ'’]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w));
+
+/** Lowercased, look-alikes folded: the form name matching compares, index-aligned with nameTokens. */
 const nameWords = (name: string | undefined) =>
-  (name ?? '')
-    .toLowerCase()
-    .replace(/[іїыєэёʼ'’]/g, (c) => lookAlikes[c]!)
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+  nameTokens(name).map((w) => w.toLowerCase().replace(/[іїыєэёʼ'’]/g, (c) => lookAlikes[c]!));
 
 /** Optimal string alignment distance: Levenshtein where swapping two adjacent letters is one edit. */
 function editDistance(a: string, b: string): number {
@@ -340,15 +340,16 @@ const typoBudget = (word: string) => (word.length <= 3 ? 0 : word.length <= 6 ? 
  * How far query word `q` is from the closest word of a name: 0 when a word contains it, else the
  * best edit distance to a word prefix q's length or one longer ("ризото" vs "ризотт" from
  * "ризотто"), or the whole word when it is shorter. Never a shorter prefix: "ква" from "квасолею"
- * is one edit from "кава".
+ * is one edit from "кава". `word` is the index of that closest word.
  */
-function wordDistance(q: string, words: string[]): number {
-  let best = q.length;
-  for (const w of words) {
-    if (w.includes(q)) return 0;
+function wordDistance(q: string, words: string[]): { d: number; word: number } {
+  let best = { d: q.length, word: -1 };
+  for (const [i, w] of words.entries()) {
+    if (w.includes(q)) return { d: 0, word: i };
     const shortest = Math.min(q.length, w.length);
     for (let len = shortest; len <= Math.min(q.length + 1, w.length); len++) {
-      best = Math.min(best, editDistance(q, w.slice(0, len)));
+      const d = editDistance(q, w.slice(0, len));
+      if (d < best.d) best = { d, word: i };
     }
   }
   return best;
@@ -366,12 +367,18 @@ function filterProductsByName(result: unknown, query: string): unknown {
   const products = Array.isArray(result) ? (result as RawMenuProduct[]) : [];
   // ponytail: O(products x words x prefixes) edit distance per call, fine for ~800 rows; index the
   // menu if it grows by orders of magnitude.
+  const needles = nameWords(query);
   const score = (queryWords: string[], slack = 0) =>
     products.map((p) => {
       const words = nameWords(p.product_name);
-      const distances = queryWords.map((q) => wordDistance(q, words));
+      const hits = queryWords.map((q) => wordDistance(q, words));
+      const distances = hits.map((h) => h.d);
+      // A stemmed query hit is a correction too: "пасти" was not in "Паста" as typed.
+      const exact = distances.every((d, i) => d === 0 && queryWords[i] === needles[i]);
+      const tokens = nameTokens(p.product_name);
       return {
         p,
+        matched: exact ? undefined : hits.map((h) => tokens[h.word]).join(' '),
         words: words.length,
         fits: distances.every((d, i) => d <= typoBudget(queryWords[i]!) + slack),
         typos: distances.reduce((a, b) => a + b, 0),
@@ -382,7 +389,6 @@ function filterProductsByName(result: unknown, query: string): unknown {
   // match ("Паста з песто" before a wine whose region is one edit away).
   const matching = (s: ReturnType<typeof score>) =>
     s.filter((m) => m.fits).sort((a, b) => a.typos - b.typos || a.words - b.words);
-  const needles = nameWords(query);
   const scored = score(needles);
   // Stems only as a fallback: the shorter stem widens the prefix window, and "ризот" is one
   // insertion from "ризнот" in "різнотравʼя", so stemming every query would add noise.
@@ -391,7 +397,10 @@ function filterProductsByName(result: unknown, query: string): unknown {
   // Last resort, one more typo per word: lets a 3-letter "апс" reach "паста" rather than send the
   // caller off scanning every category.
   if (matches.length === 0) matches = matching(score(needles, 1));
-  if (matches.length > 0) return matches.map((s) => s.p);
+  // Typo hits name the word they were corrected to, so the caller sees "апсти" meant "Паста".
+  if (matches.length > 0) {
+    return matches.map(({ p, matched }) => (matched === undefined ? p : { ...p, matched }));
+  }
   if (products.length === 0) {
     throw new ToolInputError(
       `No product name contains "${query}": Poster returned no products for these filters.`,
@@ -497,7 +506,8 @@ export const menuTools = [
       'row is product_id, product_name, category_name and type (1 = semi-finished, 2 = dish, 3 = product) unless you pass poster_call_tool "fields" for ' +
       'other columns, e.g. menu_category_id, spots (per-spot price), price, cost, ' +
       "modifications, group_modifications, ingredients, workshop, hidden. For one item's full " +
-      'detail use poster_menu_get_product.',
+      'detail use poster_menu_get_product. Typo matches carry `matched`: the name word(s) the ' +
+      'query was corrected to -- check it before trusting the hit.',
     kind: 'read',
     posterMethod: 'menu.getProducts',
     httpMethod: 'GET',
@@ -523,6 +533,7 @@ export const menuTools = [
         ),
     },
     defaultFields: ['product_id', 'product_name', 'category_name', 'type'],
+    keepFields: ['matched'],
     // Refuses an unfiltered call before the menu is fetched, handing back the categories to pick
     // from: models otherwise pull all ~800 rows, then fetch the few they wanted one by one.
     preload: async (input, client) => {
