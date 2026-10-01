@@ -40,20 +40,22 @@ function cappuccino() {
         is_deleted: 0,
         modifications: [
           {
-            dish_modification_id: 36,
-            name: 'Класика',
-            ingredient_id: 8,
-            type: 10,
-            brutto: 180,
-            price: 0,
-          },
-          {
             dish_modification_id: 38,
             name: 'Мигдалеве молоно',
             ingredient_id: 185,
             type: 10,
             brutto: 180,
             price: 0,
+            sort_order: 2,
+          },
+          {
+            dish_modification_id: 36,
+            name: 'Класика',
+            ingredient_id: 8,
+            type: 10,
+            brutto: 180,
+            price: 0,
+            sort_order: 1,
           },
         ],
       },
@@ -114,6 +116,7 @@ const classic = {
   name: 'Класика',
   brutto: 180,
   price: 0,
+  sort_order: 1,
 };
 const almond = {
   dish_modification_id: 38,
@@ -122,6 +125,7 @@ const almond = {
   name: 'Мигдалеве молоно',
   brutto: 180,
   price: 0,
+  sort_order: 2,
 };
 
 function setup(product: unknown = cappuccino()) {
@@ -174,9 +178,28 @@ describe('poster_menu_update_dish_modifiers', () => {
 
     expect((sentBody() as { modificationgroup: unknown }).modificationgroup).toEqual([
       milkGroup(
-        [classic, almond, { ingredientId: 141, type: 10, name: 'Соєве', brutto: 180, price: 0 }],
+        [
+          classic,
+          almond,
+          { ingredientId: 141, type: 10, name: 'Соєве', brutto: 180, price: 0, sort_order: 3 },
+        ],
         { maxNum: 2 },
       ),
+    ]);
+  });
+
+  // Live 2026-10-01: a write without sort_order reset every modifier in the group to 0.
+  it('sends each modifier sort_order back, ordered by it, and can move one', async () => {
+    const { run, sentBody } = setup();
+
+    await run('poster_menu_update_dish_modifiers', {
+      product_id: 3,
+      dish_modification_group_id: 12,
+      update: [{ dish_modification_id: 38, sort_order: 0 }],
+    });
+
+    expect((sentBody() as { modificationgroup: unknown }).modificationgroup).toEqual([
+      milkGroup([{ ...almond, sort_order: 0 }, classic]),
     ]);
   });
 
