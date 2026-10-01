@@ -512,6 +512,40 @@ describe('poster_menu_get_products name filter', () => {
     expect(error?.message).toMatch(/Closest names: "Ризото зі спаржевою/);
   });
 
+  // Real names from a production menu where "апсти" (transposed "пасти") never surfaced pasta.
+  const pastaMenu = [
+    { product_id: '1495', product_name: 'Паста з томатним соусом та страчателлою ' },
+    {
+      product_id: '495',
+      product_name: 'Вино Beck Ink, Judith Beck (Австрія), сухе червоне, 125 мл',
+    },
+    { product_id: '1496', product_name: 'паста з песто та пармезаном' },
+    { product_id: '1510', product_name: 'Bolt| паста з песто та пармезаном' },
+    { product_id: '1050', product_name: 'Пастуший пиріг' },
+    { product_id: '124', product_name: 'Паштел класичний' },
+    { product_id: '1907', product_name: 'Песто, 30 г' },
+    { product_id: '1757', product_name: 'Постер квадратний' },
+    { product_id: '1636', product_name: 'Паска з фісташкою, 300 г' },
+    ...realMenu,
+  ];
+
+  it.each(['апсти', 'апсті', 'пасти', 'пасту', 'паста'])(
+    'forgives a transposition and an inflected ending: "%s" finds the pastas',
+    async (name) => {
+      const ids = ((await run({ name }, pastaMenu)) as typeof pastaMenu).map((p) => p.product_id);
+      expect(ids).toEqual(expect.arrayContaining(['1495', '1496', '1510']));
+    },
+  );
+
+  it('ranks the pastas before a wine one edit away for "апсти"', async () => {
+    const ids = ((await run({ name: 'апсти' }, pastaMenu)) as typeof pastaMenu).map(
+      (p) => p.product_id,
+    );
+    for (const pasta of ['1495', '1496', '1510']) {
+      expect(ids.indexOf(pasta)).toBeLessThan(ids.indexOf('495'));
+    }
+  });
+
   it('says the menu is empty instead of listing suggestions', async () => {
     await expect(run({ name: 'cold brew' }, [])).rejects.toThrow(/returned no products/);
   });

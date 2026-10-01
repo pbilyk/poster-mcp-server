@@ -308,21 +308,27 @@ const nameWords = (name: string | undefined) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 
-function levenshtein(a: string, b: string): number {
-  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+/** Optimal string alignment distance: Levenshtein where swapping two adjacent letters is one edit. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
   for (let i = 1; i <= a.length; i++) {
-    const row = [i];
     for (let j = 1; j <= b.length; j++) {
-      row[j] = Math.min(
-        prev[j]! + 1,
-        row[j - 1]! + 1,
-        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+      }
     }
-    prev = row;
   }
-  return prev[b.length]!;
+  return d[a.length]![b.length]!;
 }
+
+/**
+ * Drops one trailing vowel or soft ending from a 4+ letter word, so an inflected query ("пасти",
+ * "пасту") compares by its stem "паст". Runs after nameWords folding, so і/є are already и/е.
+ */
+const stem = (word: string) => (word.length >= 4 ? word.replace(/[аиуеояюйь]$/, '') : word);
 
 /**
  * Typos a query word may carry and still match. Two only from 7 letters: at 6, two edits already
@@ -342,7 +348,7 @@ function wordDistance(q: string, words: string[]): number {
     if (w.includes(q)) return 0;
     const shortest = Math.min(q.length, w.length);
     for (let len = shortest; len <= Math.min(q.length + 1, w.length); len++) {
-      best = Math.min(best, levenshtein(q, w.slice(0, len)));
+      best = Math.min(best, editDistance(q, w.slice(0, len)));
     }
   }
   return best;
@@ -358,20 +364,30 @@ type RawMenuProduct = { product_id?: string | number; product_name?: string };
  */
 function filterProductsByName(result: unknown, query: string): unknown {
   const products = Array.isArray(result) ? (result as RawMenuProduct[]) : [];
-  const needles = nameWords(query);
-  // ponytail: O(products x words x prefixes) Levenshtein per call, fine for ~800 rows; index the
+  // ponytail: O(products x words x prefixes) edit distance per call, fine for ~800 rows; index the
   // menu if it grows by orders of magnitude.
-  const scored = products.map((p) => {
-    const words = nameWords(p.product_name);
-    const distances = needles.map((q) => wordDistance(q, words));
-    return {
-      p,
-      fits: distances.every((d, i) => d <= typoBudget(needles[i]!)),
-      typos: distances.reduce((a, b) => a + b, 0),
-      closeness: distances.reduce((sum, d, i) => sum + d / needles[i]!.length, 0),
-    };
-  });
-  const matches = scored.filter((s) => s.fits).sort((a, b) => a.typos - b.typos);
+  const score = (queryWords: string[]) =>
+    products.map((p) => {
+      const words = nameWords(p.product_name);
+      const distances = queryWords.map((q) => wordDistance(q, words));
+      return {
+        p,
+        words: words.length,
+        fits: distances.every((d, i) => d <= typoBudget(queryWords[i]!)),
+        typos: distances.reduce((a, b) => a + b, 0),
+        closeness: distances.reduce((sum, d, i) => sum + d / queryWords[i]!.length, 0),
+      };
+    });
+  // Fewer typos first, then shorter names: on a tie the name with fewer extra words is the closer
+  // match ("Паста з песто" before a wine whose region is one edit away).
+  const matching = (s: ReturnType<typeof score>) =>
+    s.filter((m) => m.fits).sort((a, b) => a.typos - b.typos || a.words - b.words);
+  const needles = nameWords(query);
+  const scored = score(needles);
+  // Stems only as a fallback: the shorter stem widens the prefix window, and "ризот" is one
+  // insertion from "ризнот" in "різнотравʼя", so stemming every query would add noise.
+  let matches = matching(scored);
+  if (matches.length === 0) matches = matching(score(needles.map(stem)));
   if (matches.length > 0) return matches.map((s) => s.p);
   if (products.length === 0) {
     throw new ToolInputError(
