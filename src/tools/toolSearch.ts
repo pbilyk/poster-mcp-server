@@ -145,50 +145,6 @@ function fullHit(def: ErasedToolDefinition): Record<string, unknown> {
 }
 
 /**
- * Keeps only `fields` on each returned record, for the read endpoints that answer with wide rows
- * (a product carries some 40 columns, a transaction more) when the caller wanted two of them.
- * Nothing is dropped unless asked for, and a projection that matched nothing anywhere is an
- * error naming the keys that do exist rather than a silently empty answer.
- */
-export function projectFields(
-  result: unknown,
-  fields: readonly string[],
-): { ok: true; value: unknown } | { ok: false; message: string } {
-  const wanted = new Set(fields);
-  const keysSeen = new Set<string>();
-  let matched = false;
-
-  const pick = (row: unknown): unknown => {
-    if (typeof row !== 'object' || row === null || Array.isArray(row)) return row;
-    const picked: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(row)) {
-      keysSeen.add(key);
-      if (wanted.has(key)) {
-        picked[key] = value;
-        matched = true;
-      }
-    }
-    return picked;
-  };
-
-  const value = Array.isArray(result) ? result.map(pick) : pick(result);
-
-  if (!matched) {
-    const available = [...keysSeen].slice(0, 40).join(', ');
-    return {
-      ok: false,
-      message:
-        `None of the requested fields (${fields.join(', ')}) exist on this response. ` +
-        (available.length > 0
-          ? `Available keys: ${available}. Retry with those, or omit "fields".`
-          : 'The response holds no records to project -- omit "fields".'),
-    };
-  }
-
-  return { ok: true, value };
-}
-
-/**
  * Registers `poster_search_tools` plus one dispatcher per half of the catalog in place of the
  * whole thing: a client pays for two or three tool schemas instead of ~190. Deliberately not the
  * SDK's `enable()`/`disable()` + `tools/list_changed` route, which needs per-client state the
@@ -407,12 +363,7 @@ export function registerToolSearch(
       );
     }
 
-    return createToolExecutor(
-      def,
-      client,
-      config,
-      fields && fields.length > 0 ? (result) => projectFields(result, fields) : undefined,
-    )(parsed.data);
+    return createToolExecutor(def, client, config, fields)(parsed.data);
   };
 
   const dispatchInputSchema = {

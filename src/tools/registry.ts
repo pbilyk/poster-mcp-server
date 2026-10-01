@@ -27,14 +27,48 @@ function toSafeErrorMessage(error: unknown): string {
 }
 
 /**
- * A last transform over a successful response, for narrowing what reaches the model (see
- * `projectFields` in toolSearch.ts). Returns a message instead of a value when the caller asked
- * for something the response cannot give, so a bad narrowing reads as a tool error rather than
- * as an empty result.
+ * Keeps only `fields` on each returned record, for the read endpoints that answer with wide rows
+ * (a product carries some 40 columns, a transaction more) when the caller wanted two of them.
+ * Nothing is dropped unless asked for (or the tool sets `defaultFields`), and a projection that matched nothing anywhere is an
+ * error naming the keys that do exist rather than a silently empty answer.
  */
-export type ResultMapper = (
+function projectFields(
   result: unknown,
-) => { ok: true; value: unknown } | { ok: false; message: string };
+  fields: readonly string[],
+): { ok: true; value: unknown } | { ok: false; message: string } {
+  const wanted = new Set(fields);
+  const keysSeen = new Set<string>();
+  let matched = false;
+
+  const pick = (row: unknown): unknown => {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) return row;
+    const picked: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) {
+      keysSeen.add(key);
+      if (wanted.has(key)) {
+        picked[key] = value;
+        matched = true;
+      }
+    }
+    return picked;
+  };
+
+  const value = Array.isArray(result) ? result.map(pick) : pick(result);
+
+  if (!matched) {
+    const available = [...keysSeen].slice(0, 40).join(', ');
+    return {
+      ok: false,
+      message:
+        `None of the requested fields (${fields.join(', ')}) exist on this response. ` +
+        (available.length > 0
+          ? `Available keys: ${available}. Retry with those, or omit "fields".`
+          : 'The response holds no records to project -- omit "fields".'),
+    };
+  }
+
+  return { ok: true, value };
+}
 
 /**
  * The one path from validated input to a Poster call: request building, response transform,
@@ -45,8 +79,9 @@ export function createToolExecutor(
   def: ErasedToolDefinition,
   client: PosterClient,
   config: Config,
-  mapResult?: ResultMapper,
+  fields?: readonly string[],
 ): (input: unknown) => Promise<CallToolResult> {
+  const explicit = fields !== undefined && fields.length > 0;
   return async (input: unknown) => {
     const startedAt = Date.now();
 
@@ -65,7 +100,15 @@ export function createToolExecutor(
         ? await def.transformResponse(rawResult, input, client)
         : rawResult;
 
-      const mapped = mapResult ? mapResult(result) : { ok: true as const, value: result };
+      // Explicit fields win outright. The tool's slim default only applies without them, and a
+      // response it cannot project (an empty list) passes through rather than as an error.
+      let mapped: ReturnType<typeof projectFields> = { ok: true, value: result };
+      if (explicit) {
+        mapped = projectFields(result, fields);
+      } else if (def.defaultFields) {
+        const slim = projectFields(result, def.defaultFields);
+        if (slim.ok) mapped = slim;
+      }
 
       if (config.auditLog) {
         logger.audit('tool_call', {
@@ -76,6 +119,7 @@ export function createToolExecutor(
           // trail records what was asked of Poster, not what the caller did with the answer.
           outcome: 'success',
           input: redactSecrets(input),
+          ...(explicit && { fields }),
         });
       }
 
@@ -98,6 +142,7 @@ export function createToolExecutor(
           durationMs: Date.now() - startedAt,
           outcome: 'error',
           input: redactSecrets(input),
+          ...(explicit && { fields }),
           error: message,
         });
       }

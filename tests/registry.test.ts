@@ -5,6 +5,7 @@ import type { Config } from '../src/config.js';
 import { PosterApiError } from '../src/errors.js';
 import type { PosterClient } from '../src/posterClient.js';
 import { registerTools } from '../src/tools/registry.js';
+import { menuTools } from '../src/tools/menu.js';
 import { defineTool } from '../src/tools/types.js';
 
 function baseConfig(overrides: Partial<Config> = {}): Config {
@@ -203,5 +204,26 @@ describe('registerTools', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).not.toContain('02391570ff9af128e93c5a771055ba88');
     expect(result.content[0]?.text).toBe('Internal error while calling the Poster API.');
+  });
+});
+
+describe('registerTools default fields', () => {
+  it('applies a tool’s slim default columns in flat mode too', async () => {
+    const { server, handlers } = fakeServer();
+    const client = fakeClient(() =>
+      Promise.resolve([
+        { product_id: '1', product_name: 'Латте', category_name: 'Кава', type: '2', cost: '9' },
+      ]),
+    );
+    const getProducts = menuTools.find((def) => def.name === 'poster_menu_get_products')!;
+
+    registerTools(server, client, baseConfig(), [getProducts]);
+    const result = (await handlers.get('poster_menu_get_products')!({ all: true })) as {
+      content: { text: string }[];
+    };
+
+    expect(JSON.parse(result.content[0]!.text)).toEqual([
+      { product_id: '1', product_name: 'Латте', category_name: 'Кава', type: '2' },
+    ]);
   });
 });
