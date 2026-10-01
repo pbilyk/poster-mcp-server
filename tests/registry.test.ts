@@ -218,7 +218,7 @@ describe('registerTools default fields', () => {
     const getProducts = menuTools.find((def) => def.name === 'poster_menu_get_products')!;
 
     registerTools(server, client, baseConfig(), [getProducts]);
-    const result = (await handlers.get('poster_menu_get_products')!({ all: true })) as {
+    const result = (await handlers.get('poster_menu_get_products')!({ category_id: 5 })) as {
       content: { text: string }[];
     };
 
