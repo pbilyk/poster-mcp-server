@@ -287,6 +287,58 @@ function requireModifier(group: DishModificationGroup, id: number) {
   return modifier;
 }
 
+/** Lowercased, trimmed, whitespace-collapsed: the form product-name matching compares. */
+const normalizeName = (name: string | undefined) =>
+  (name ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** Character-bigram Dice similarity, 0..1 -- enough to rank "colld brew" near "Cold brew". */
+function nameSimilarity(a: string, b: string): number {
+  const bigrams = (s: string) => Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2));
+  const left = bigrams(a);
+  const right = bigrams(b);
+  if (left.length === 0 || right.length === 0) return 0;
+  const pool = [...right];
+  let shared = 0;
+  for (const gram of left) {
+    const at = pool.indexOf(gram);
+    if (at >= 0) {
+      shared++;
+      pool.splice(at, 1);
+    }
+  }
+  return (2 * shared) / (left.length + right.length);
+}
+
+type RawMenuProduct = { product_id?: string | number; product_name?: string };
+
+/**
+ * Narrows a menu.getProducts list to names containing `query`. An empty result is refused rather
+ * than returned: menus are mostly Ukrainian while callers often search in English, and a bare `[]`
+ * reads as "no such product" when the model should retry with a name from the menu.
+ */
+function filterProductsByName(result: unknown, query: string): unknown {
+  const products = Array.isArray(result) ? (result as RawMenuProduct[]) : [];
+  const needle = normalizeName(query);
+  const matches = products.filter((p) => normalizeName(p.product_name).includes(needle));
+  if (matches.length > 0) return matches;
+  if (products.length === 0) {
+    throw new ToolInputError(
+      `No product name contains "${query}": Poster returned no products for these filters.`,
+    );
+  }
+  // ponytail: bigram ranking cannot bridge scripts ("cold brew" vs "Колд брю"); add
+  // transliteration if cross-script misses keep costing retries.
+  const closest = products
+    .map((p) => ({ p, score: nameSimilarity(needle, normalizeName(p.product_name)) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map(({ p }) => `"${p.product_name ?? ''}" (product_id ${p.product_id ?? '?'})`);
+  throw new ToolInputError(
+    `No product name contains "${query}". Closest names: ${closest.join(', ')}. Retry with one ` +
+      "of these, or search in the menu's language (names are often Ukrainian).",
+  );
+}
+
 /** Type of the thing a modifier writes off, per Poster's updateDish modifications table. */
 const dishModificationType = z
   .union([z.literal(1), z.literal(2), z.literal(3), z.literal(8), z.literal(10)])
@@ -370,7 +422,9 @@ export const menuTools = [
     name: 'poster_menu_get_products',
     title: 'List menu products and dishes',
     description:
-      'Lists products and dishes from the Poster menu, with prices, categories, and modifications. Optionally filter by category.',
+      "Lists menu products and dishes; pass `name` to look up one product's ID instead of the " +
+      'whole menu. Includes prices, categories, and modifications; optionally filter by category ' +
+      'or type.',
     kind: 'read',
     posterMethod: 'menu.getProducts',
     httpMethod: 'GET',
@@ -379,11 +433,28 @@ export const menuTools = [
       type: z
         .enum(['products', 'dishes'])
         .optional()
-        .describe('Restrict results to plain products or manufactured dishes.'),
+        .describe(
+          'Restrict results to plain products or manufactured dishes. Sent to Poster as ' +
+            "type=products or type=batchtickets (Poster silently ignores 'dishes').",
+        ),
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .optional()
+        .describe(
+          'Case-insensitive substring of product_name, matched after Poster responds. Menu names ' +
+            'are usually Ukrainian; no match returns an error listing the closest names.',
+        ),
     },
     buildRequest: (input) => ({
-      query: { category_id: input.category_id, type: input.type },
+      query: {
+        category_id: input.category_id,
+        type: input.type === 'dishes' ? 'batchtickets' : input.type,
+      },
     }),
+    transformResponse: (result, input) =>
+      input.name === undefined ? result : filterProductsByName(result, input.name),
   }),
 
   defineTool({

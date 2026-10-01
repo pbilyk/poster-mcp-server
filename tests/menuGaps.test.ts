@@ -409,3 +409,62 @@ describe('ingredient category write tools', () => {
     expect(() => schema.parse({ category_id: 2, with_ingredients: 2 })).toThrow();
   });
 });
+
+describe('poster_menu_get_products name filter', () => {
+  const tool = find('poster_menu_get_products');
+  const schema = z.object(tool.inputSchema);
+  const menu = [
+    { product_id: '1', product_name: 'Колд  брю', menu_category_id: '5' },
+    { product_id: '2', product_name: 'Колд брю тонік', menu_category_id: '6' },
+    { product_id: '3', product_name: 'Еспресо', menu_category_id: '5' },
+    { product_id: '4', product_name: 'Cold brew lemonade', menu_category_id: '5' },
+  ];
+  // Promise-wrapped so a synchronous throw surfaces as a rejection, as the registry's await does.
+  const run = (input: Record<string, unknown>, result: unknown = menu) =>
+    Promise.resolve().then(() => tool.transformResponse!(result, schema.parse(input), {} as never));
+
+  it('matches a case-insensitive, whitespace-collapsed substring of product_name', async () => {
+    const out = (await run({ name: '  КОЛД брю ' })) as typeof menu;
+    expect(out.map((p) => p.product_id)).toEqual(['1', '2']);
+  });
+
+  it('leaves category_id/type to Poster and still narrows by name', async () => {
+    const input = schema.parse({ category_id: 5, name: 'колд' });
+    expect(tool.buildRequest(input).query).toEqual({ category_id: 5, type: undefined });
+    const inCategory = menu.filter((p) => p.menu_category_id === '5');
+    const out = (await run({ category_id: 5, name: 'колд' }, inCategory)) as typeof menu;
+    expect(out.map((p) => p.product_id)).toEqual(['1']);
+  });
+
+  it("maps type onto Poster's values: dishes -> batchtickets (Poster ignores 'dishes')", () => {
+    expect(tool.buildRequest(schema.parse({ type: 'dishes' })).query?.type).toBe('batchtickets');
+    expect(tool.buildRequest(schema.parse({ type: 'products' })).query?.type).toBe('products');
+  });
+
+  it('returns the response untouched without a name', async () => {
+    expect(await run({})).toBe(menu);
+  });
+
+  it('rejects an empty name', () => {
+    expect(() => schema.parse({ name: '' })).toThrow();
+    expect(() => schema.parse({ name: '   ' })).toThrow();
+  });
+
+  it('throws, listing the closest names with ids, when nothing matches', async () => {
+    const error = await run({ name: 'cold brews' }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    expect(error?.name).toBe('ToolInputError');
+    expect(error?.message).toMatch(/no product name contains "cold brews"/i);
+    expect(error?.message).toMatch(/^.*"Cold brew lemonade" \(product_id 4\)/m);
+    expect(error?.message.indexOf('Cold brew lemonade')).toBeLessThan(
+      error?.message.indexOf('Еспресо') ?? -1,
+    );
+    expect(error?.message).toMatch(/menu's language/);
+  });
+
+  it('says the menu is empty instead of listing suggestions', async () => {
+    await expect(run({ name: 'cold brew' }, [])).rejects.toThrow(/returned no products/);
+  });
+});
