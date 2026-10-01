@@ -473,9 +473,12 @@ export const menuTools = [
     name: 'poster_menu_get_products',
     title: 'List menu products and dishes',
     description:
-      "Lists menu products and dishes; pass `name` to look up one product's ID instead of the " +
-      'whole menu. Includes prices, categories, and modifications; optionally filter by category ' +
-      'or type.',
+      'Lists menu products and dishes matching `name` or `category_id` (one is required; `all: ' +
+      'true` for the whole menu). Each row is product_id, product_name, category_name and type ' +
+      '(1 = semi-finished, 2 = dish, 3 = product) unless you pass poster_call_tool "fields" for ' +
+      'other columns, e.g. menu_category_id, spots (per-spot price), price, cost, ' +
+      "modifications, group_modifications, ingredients, workshop, hidden. For one item's full " +
+      'detail use poster_menu_get_product.',
     kind: 'read',
     posterMethod: 'menu.getProducts',
     httpMethod: 'GET',
@@ -498,6 +501,30 @@ export const menuTools = [
             'order, і/и look-alikes folded, a typo or two forgiven. Menu names are usually ' +
             'Ukrainian; no match returns an error listing the closest names.',
         ),
+      all: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          'Return the whole menu (~hundreds of rows) when neither name nor category_id fits. The ' +
+            'expensive last resort; `type` alone does not count as a filter.',
+        ),
+    },
+    defaultFields: ['product_id', 'product_name', 'category_name', 'type'],
+    // Refuses an unfiltered call before the menu is fetched, handing back the categories to pick
+    // from: models otherwise pull all ~800 rows, then fetch the few they wanted one by one.
+    preload: async (input, client) => {
+      if (input.name !== undefined || input.category_id !== undefined || input.all) return;
+      const categories = await client.call<
+        { category_id?: string | number; category_name?: string }[]
+      >({ method: 'menu.getCategories', httpMethod: 'GET' });
+      const list = Array.isArray(categories)
+        ? categories.map((c) => `${c.category_id} ${c.category_name}`).join('; ')
+        : '';
+      throw new ToolInputError(
+        'poster_menu_get_products needs a filter: retry with category_id or name, or all: true ' +
+          `for the whole menu (expensive). Categories (id name): ${list}`,
+      );
     },
     buildRequest: (input) => ({
       query: {

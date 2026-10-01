@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { PosterClient } from '../src/posterClient.js';
 import { menuTools } from '../src/tools/menu.js';
 import type { ErasedToolDefinition } from '../src/tools/types.js';
 
@@ -513,5 +514,50 @@ describe('poster_menu_get_products name filter', () => {
 
   it('says the menu is empty instead of listing suggestions', async () => {
     await expect(run({ name: 'cold brew' }, [])).rejects.toThrow(/returned no products/);
+  });
+});
+
+describe('poster_menu_get_products narrowing guard', () => {
+  const tool = find('poster_menu_get_products');
+  const schema = z.object(tool.inputSchema);
+  const categories = [
+    { category_id: '5', category_name: 'Кава', parent_category: '0', fiscal: '0' },
+    { category_id: '6', category_name: 'Лимонади', parent_category: '0', fiscal: '0' },
+  ];
+  const clientWith = () => {
+    const call = vi.fn(() => Promise.resolve(categories));
+    return { client: { call } as unknown as PosterClient, call };
+  };
+
+  it.each([{}, { type: 'dishes' }])(
+    'refuses %j before fetching products, listing categories by id',
+    async (input) => {
+      const { client, call } = clientWith();
+      const error = await tool.preload!(schema.parse(input), client).then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+      expect(error?.name).toBe('ToolInputError');
+      expect(error?.message).toContain('5 Кава');
+      expect(error?.message).toContain('6 Лимонади');
+      expect(error?.message).toMatch(/category_id/);
+      expect(error?.message).toMatch(/all: ?true/);
+      expect(error?.message).not.toContain('fiscal');
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(call).toHaveBeenCalledWith({ method: 'menu.getCategories', httpMethod: 'GET' });
+    },
+  );
+
+  it.each([{ category_id: 5 }, { name: 'кава' }, { all: true }])(
+    'lets %j through without an extra call',
+    async (input) => {
+      const { client, call } = clientWith();
+      await tool.preload!(schema.parse(input), client);
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defaults to the four slim columns', () => {
+    expect(tool.defaultFields).toEqual(['product_id', 'product_name', 'category_name', 'type']);
   });
 });

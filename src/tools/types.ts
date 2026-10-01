@@ -52,6 +52,11 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
    * through unchanged, exactly as before this hook existed.
    */
   transformResponse?: (result: unknown, input: ShapeOutput<Shape>, client: PosterClient) => unknown;
+  /**
+   * Columns kept on each returned record when the caller names no `fields` (see
+   * `createToolExecutor`), for list endpoints whose full rows would flood the model's context.
+   */
+  defaultFields?: readonly string[];
 }
 
 /** A `ToolDefinition` with its input type erased, for storage in a heterogeneous registry array. */

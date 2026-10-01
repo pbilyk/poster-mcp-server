@@ -779,3 +779,86 @@ describe('poster_search_tools with Jev', () => {
     expect(() => registerToolSearch(server, client, jevConfig(), many)).toThrow(/255/);
   });
 });
+
+describe('poster_menu_get_products through the router', () => {
+  const realTool = allToolDefinitions.find((def) => def.name === 'poster_menu_get_products')!;
+  const products = [
+    {
+      product_id: '1',
+      product_name: 'Колд брю',
+      category_name: 'Кава',
+      menu_category_id: '5',
+      type: '3',
+      price: { '1': '9000' },
+      cost: '900',
+    },
+    {
+      product_id: '2',
+      product_name: 'Лимонад',
+      category_name: 'Лимонади',
+      menu_category_id: '6',
+      type: '2',
+      price: { '1': '7000' },
+      cost: '700',
+    },
+  ];
+  const setup = (config: Partial<Config> = {}) => {
+    const { server, handlers } = fakeServer();
+    const { client, call } = fakeClient((args) =>
+      Promise.resolve(
+        (args as { method: string }).method === 'menu.getCategories'
+          ? [{ category_id: '5', category_name: 'Кава' }]
+          : products,
+      ),
+    );
+    registerToolSearch(server, client, baseConfig(config), [realTool]);
+    const run = (input: Record<string, unknown>) =>
+      handlers.get('poster_call_tool')!({ name: 'poster_menu_get_products', ...input });
+    return { run, call };
+  };
+  const slim = (p: (typeof products)[number]) => ({
+    product_id: p.product_id,
+    product_name: p.product_name,
+    category_name: p.category_name,
+    type: p.type,
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('refuses {} with the category list and never fetches products', async () => {
+    const { run, call } = setup();
+    const result = (await run({ arguments: {} })) as { isError?: boolean };
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('5 Кава');
+    expect(call.mock.calls.map(([a]) => (a as { method: string }).method)).toEqual([
+      'menu.getCategories',
+    ]);
+  });
+
+  it.each([{ all: true }, { category_id: 5 }, { name: 'колд брю' }])(
+    'returns slim columns for %j',
+    async (args) => {
+      const { run } = setup();
+      const out = JSON.parse(textOf(await run({ arguments: args }))) as unknown[];
+      const expected = 'name' in args ? [slim(products[0]!)] : products.map(slim);
+      expect(out).toEqual(expected);
+    },
+  );
+
+  it('returns exactly the requested fields, including ones outside the slim set', async () => {
+    const { run } = setup();
+    const out = JSON.parse(
+      textOf(await run({ arguments: { all: true }, fields: ['product_id', 'price'] })),
+    ) as unknown;
+    expect(out).toEqual(products.map((p) => ({ product_id: p.product_id, price: p.price })));
+  });
+
+  it('records the router fields in the audit entry', async () => {
+    const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+    const { run } = setup({ auditLog: true });
+    await run({ arguments: { all: true }, fields: ['price'] });
+    const [message, entry] = audit.mock.calls[0]!;
+    expect(message).toBe('tool_call');
+    expect(entry).toMatchObject({ input: { all: true }, fields: ['price'] });
+  });
+});
