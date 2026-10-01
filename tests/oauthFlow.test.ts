@@ -1,10 +1,16 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import {
+  InvalidGrantError,
+  InvalidTokenError,
+} from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Response } from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
 import { startHttpServer } from '../src/httpServer.js';
+import { PosterOAuthProvider } from '../src/oauth/provider.js';
 
 const AUTH_TOKEN = 'a'.repeat(32);
 const REDIRECT_URI = 'http://127.0.0.1:9999/callback';
@@ -267,7 +273,7 @@ describe('OAuth authorization server', () => {
     expect(second.status).toBe(400);
   });
 
-  it('rotates refresh tokens and rejects the old one after use', async () => {
+  it('issues fresh tokens on refresh; the old refresh token stays valid until expiry (stateless)', async () => {
     const baseUrl = await boot();
     const { clientId, code, codeVerifier } = await fullyAuthorize(baseUrl);
     const tokenRes = await exchangeToken(baseUrl, {
@@ -289,15 +295,16 @@ describe('OAuth authorization server', () => {
     expect(newTokens.access_token).toBeTruthy();
     expect(newTokens.refresh_token).not.toBe(refreshToken);
 
+    // Accepted trade-off of signed (stateless) refresh tokens: no single-use rotation.
     const reused = await exchangeToken(baseUrl, {
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
       client_id: clientId,
     });
-    expect(reused.status).toBe(400);
+    expect(reused.status).toBe(200);
   });
 
-  it('revokes an access token so it can no longer call /mcp', async () => {
+  it('answers /revoke with 200 but cannot revoke a signed token individually (stateless)', async () => {
     const baseUrl = await boot();
     const { clientId, code, codeVerifier } = await fullyAuthorize(baseUrl);
     const tokenRes = await exchangeToken(baseUrl, {
@@ -325,7 +332,8 @@ describe('OAuth authorization server', () => {
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
-    expect(mcpRes.status).toBe(401);
+    // Accepted trade-off: only rotating MCP_HTTP_AUTH_TOKEN logs tokens out.
+    expect(mcpRes.status).not.toBe(401);
   });
 
   it('still accepts the static MCP_HTTP_AUTH_TOKEN directly, unaffected by OAuth', async () => {
@@ -349,5 +357,266 @@ describe('OAuth authorization server', () => {
       }),
     });
     expect(res.status).toBe(200);
+  });
+});
+
+describe('stateless signed OAuth state (survives restarts)', () => {
+  const OTHER_SECRET = 'b'.repeat(32);
+
+  async function authorizeOn(provider: PosterOAuthProvider) {
+    const client = await provider.clientsStore.registerClient!({
+      redirect_uris: [REDIRECT_URI],
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      client_name: 'Test Client',
+    });
+    const { codeVerifier, codeChallenge } = pkcePair();
+    let html = '';
+    const res = { setHeader: () => undefined, send: (body: string) => (html = body) };
+    await provider.authorize(
+      client,
+      { redirectUri: REDIRECT_URI, codeChallenge, scopes: ['mcp'], state: 's' },
+      res as unknown as Response,
+    );
+    return { client, ticket: extractTicket(html), codeChallenge, codeVerifier };
+  }
+
+  function codeFrom(result: ReturnType<PosterOAuthProvider['approveAuthorization']>): string {
+    if (!('redirectUrl' in result)) throw new Error(`approval failed: ${JSON.stringify(result)}`);
+    return new URL(result.redirectUrl).searchParams.get('code')!;
+  }
+
+  async function tokensOn(provider: PosterOAuthProvider) {
+    const { client, ticket } = await authorizeOn(provider);
+    const code = codeFrom(provider.approveAuthorization(ticket, AUTH_TOKEN));
+    const tokens = await provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT_URI);
+    return { client, tokens };
+  }
+
+  /** Flip one character inside the payload part, keeping the signature as-is. */
+  function tamper(token: string): string {
+    const [payload, sig] = token.split('.');
+    const json = JSON.parse(Buffer.from(payload!, 'base64url').toString()) as Record<
+      string,
+      unknown
+    >;
+    json['cid'] = 'attacker';
+    return `${Buffer.from(JSON.stringify(json)).toString('base64url')}.${sig}`;
+  }
+
+  /** The provider methods throw synchronously (the SDK awaits them in a try); normalize. */
+  function attempt<T>(fn: () => Promise<T>): Promise<T> {
+    return Promise.resolve().then(fn);
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a fresh instance with the same secret accepts everything the old one issued', async () => {
+    const before = new PosterOAuthProvider(AUTH_TOKEN);
+    const { client, ticket, codeChallenge } = await authorizeOn(before);
+    const { client: tokenClient, tokens } = await tokensOn(before);
+
+    const after = new PosterOAuthProvider(AUTH_TOKEN);
+    expect(await after.clientsStore.getClient(client.client_id)).toMatchObject({
+      client_id: client.client_id,
+      redirect_uris: [REDIRECT_URI],
+      client_name: 'Test Client',
+      token_endpoint_auth_method: 'none',
+    });
+
+    // Restart mid-login: ticket from the old process, approved and exchanged on the new one.
+    const code = codeFrom(after.approveAuthorization(ticket, AUTH_TOKEN));
+    expect(await after.challengeForAuthorizationCode(client, code)).toBe(codeChallenge);
+    const fromCode = await after.exchangeAuthorizationCode(client, code, undefined, REDIRECT_URI);
+    expect(fromCode.access_token).toBeTruthy();
+
+    const info = await after.verifyAccessToken(tokens.access_token);
+    expect(info.clientId).toBe(tokenClient.client_id);
+    expect(info.scopes).toEqual(['mcp']);
+
+    const refreshed = await after.exchangeRefreshToken(tokenClient, tokens.refresh_token!);
+    expect((await after.verifyAccessToken(refreshed.access_token)).clientId).toBe(
+      tokenClient.client_id,
+    );
+  });
+
+  it('an instance with a different secret rejects everything', async () => {
+    const issuer = new PosterOAuthProvider(AUTH_TOKEN);
+    const { client, ticket } = await authorizeOn(issuer);
+    const { client: tokenClient, tokens } = await tokensOn(issuer);
+    const code = codeFrom(issuer.approveAuthorization(ticket, AUTH_TOKEN));
+
+    const other = new PosterOAuthProvider(OTHER_SECRET);
+    expect(await other.clientsStore.getClient(client.client_id)).toBeUndefined();
+    await expect(attempt(() => other.verifyAccessToken(tokens.access_token))).rejects.toThrow(
+      InvalidTokenError,
+    );
+    await expect(
+      attempt(() => other.exchangeRefreshToken(tokenClient, tokens.refresh_token!)),
+    ).rejects.toThrow(InvalidGrantError);
+    await expect(attempt(() => other.challengeForAuthorizationCode(client, code))).rejects.toThrow(
+      InvalidGrantError,
+    );
+    expect(other.approveAuthorization(ticket, OTHER_SECRET)).toHaveProperty('fatal');
+  });
+
+  it('rejects tampered and malformed tokens cleanly', async () => {
+    const provider = new PosterOAuthProvider(AUTH_TOKEN);
+    const { client, tokens } = await tokensOn(provider);
+
+    await expect(
+      attempt(() => provider.verifyAccessToken(tamper(tokens.access_token))),
+    ).rejects.toThrow(InvalidTokenError);
+    await expect(
+      attempt(() => provider.exchangeRefreshToken(client, tamper(tokens.refresh_token!))),
+    ).rejects.toThrow(InvalidGrantError);
+    expect(await provider.clientsStore.getClient(tamper(client.client_id))).toBeUndefined();
+    for (const junk of ['', '.', 'a.b', 'not-a-token', `${tokens.access_token}.x`, '!!!.???']) {
+      await expect(attempt(() => provider.verifyAccessToken(junk))).rejects.toThrow(
+        InvalidTokenError,
+      );
+    }
+    // A bare payload with no signature part.
+    expect(await provider.clientsStore.getClient('e30')).toBeUndefined();
+  });
+
+  it('rejects expired access tokens, refresh tokens and codes', async () => {
+    vi.useFakeTimers();
+    const provider = new PosterOAuthProvider(AUTH_TOKEN);
+    const { client, ticket } = await authorizeOn(provider);
+    const code = codeFrom(provider.approveAuthorization(ticket, AUTH_TOKEN));
+    const { client: tokenClient, tokens } = await tokensOn(provider);
+
+    vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+    await expect(
+      attempt(() => provider.challengeForAuthorizationCode(client, code)),
+    ).rejects.toThrow(InvalidGrantError);
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    await expect(attempt(() => provider.verifyAccessToken(tokens.access_token))).rejects.toThrow(
+      InvalidTokenError,
+    );
+    await expect(
+      attempt(() => provider.exchangeRefreshToken(tokenClient, tokens.refresh_token!)),
+    ).resolves.toBeTruthy();
+    vi.advanceTimersByTime(90 * 24 * 60 * 60 * 1000);
+    await expect(
+      attempt(() => provider.exchangeRefreshToken(tokenClient, tokens.refresh_token!)),
+    ).rejects.toThrow(InvalidGrantError);
+  });
+
+  it('rejects one kind of token used as another', async () => {
+    const provider = new PosterOAuthProvider(AUTH_TOKEN);
+    const { client, ticket } = await authorizeOn(provider);
+    const { tokens } = await tokensOn(provider);
+
+    await expect(attempt(() => provider.verifyAccessToken(tokens.refresh_token!))).rejects.toThrow(
+      InvalidTokenError,
+    );
+    await expect(attempt(() => provider.verifyAccessToken(client.client_id))).rejects.toThrow(
+      InvalidTokenError,
+    );
+    await expect(attempt(() => provider.verifyAccessToken(ticket))).rejects.toThrow(
+      InvalidTokenError,
+    );
+    await expect(
+      attempt(() => provider.exchangeRefreshToken(client, tokens.access_token)),
+    ).rejects.toThrow(InvalidGrantError);
+    await expect(
+      attempt(() => provider.challengeForAuthorizationCode(client, tokens.access_token)),
+    ).rejects.toThrow(InvalidGrantError);
+    await expect(
+      attempt(() => provider.challengeForAuthorizationCode(client, ticket)),
+    ).rejects.toThrow(InvalidGrantError);
+    expect(provider.approveAuthorization(tokens.access_token, AUTH_TOKEN)).toHaveProperty('fatal');
+    expect(await provider.clientsStore.getClient(tokens.access_token)).toBeUndefined();
+  });
+
+  it('rejects a refresh token or code presented by a different client', async () => {
+    const provider = new PosterOAuthProvider(AUTH_TOKEN);
+    const { tokens } = await tokensOn(provider);
+    const { client: otherClient, ticket } = await authorizeOn(provider);
+    const { client: thirdClient } = await authorizeOn(provider);
+    const code = codeFrom(provider.approveAuthorization(ticket, AUTH_TOKEN));
+
+    await expect(
+      attempt(() => provider.exchangeRefreshToken(otherClient, tokens.refresh_token!)),
+    ).rejects.toThrow(InvalidGrantError);
+    await expect(
+      attempt(() => provider.exchangeAuthorizationCode(thirdClient, code, undefined, REDIRECT_URI)),
+    ).rejects.toThrow(InvalidGrantError);
+  });
+
+  it('rejects reusing an authorization code or approved ticket within a process', async () => {
+    const provider = new PosterOAuthProvider(AUTH_TOKEN);
+    const { client, ticket } = await authorizeOn(provider);
+    const code = codeFrom(provider.approveAuthorization(ticket, AUTH_TOKEN));
+    expect(provider.approveAuthorization(ticket, AUTH_TOKEN)).toHaveProperty('fatal');
+
+    await provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT_URI);
+    await expect(
+      attempt(() => provider.challengeForAuthorizationCode(client, code)),
+    ).rejects.toThrow(InvalidGrantError);
+    await expect(
+      attempt(() => provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT_URI)),
+    ).rejects.toThrow(InvalidGrantError);
+  });
+
+  it('issues a per-client secret for confidential clients that survives restarts', async () => {
+    const before = new PosterOAuthProvider(AUTH_TOKEN);
+    const client = await before.clientsStore.registerClient!({
+      redirect_uris: [REDIRECT_URI],
+      token_endpoint_auth_method: 'client_secret_post',
+      client_secret: 'sdk-generated-secret',
+      client_secret_expires_at: 0,
+    });
+    expect(client.client_secret).toBeTruthy();
+    expect(client.client_secret).not.toBe('sdk-generated-secret');
+    // The secret must not be readable from the (public) client_id.
+    expect(Buffer.from(client.client_id.split('.')[0]!, 'base64url').toString()).not.toContain(
+      client.client_secret,
+    );
+    const after = new PosterOAuthProvider(AUTH_TOKEN);
+    expect((await after.clientsStore.getClient(client.client_id))?.client_secret).toBe(
+      client.client_secret,
+    );
+  });
+
+  it('end to end over HTTP: a token from one server process works on a restarted one', async () => {
+    const first = await boot();
+    const { clientId, code, codeVerifier } = await fullyAuthorize(first);
+    const second = await boot();
+    const tokenRes = await exchangeToken(second, {
+      grant_type: 'authorization_code',
+      code,
+      code_verifier: codeVerifier,
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+    });
+    expect(tokenRes.status).toBe(200);
+    const { access_token: accessToken } = (await tokenRes.json()) as { access_token: string };
+
+    const third = await boot();
+    const mcpRes = await fetch(`${third}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'test-client', version: '0.0.0' },
+        },
+      }),
+    });
+    expect(mcpRes.status).toBe(200);
   });
 });
