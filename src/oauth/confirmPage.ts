@@ -22,8 +22,7 @@ const PAGE_STYLE = `
  * it just establishes a client identity, not a grant of access), so this page is the one place
  * that actually gates whether a token gets issued: only someone who knows the connector secret
  * can complete this form. The real OAuth parameters (client_id, redirect_uri, code_challenge,
- * etc.) are never round-tripped through this page -- they're looked up server-side by `ticket`
- * so a browser can't tamper with them.
+ * etc.) only travel inside the signed `ticket`, so a browser can't tamper with them.
  */
 export function renderAuthorizePage(options: {
   ticket: string;

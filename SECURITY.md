@@ -117,27 +117,45 @@ Concretely:
   identity; this alone grants no access to Poster data. This mirrors how public OAuth
   authorization servers work in general -- DCR establishes "an app exists," not "this app may act
   on your behalf."
-- **`GET /authorize` never exposes the real OAuth parameters to the browser.** The client_id,
-  redirect_uri, PKCE code_challenge, state, etc. are stored server-side keyed by a random,
-  single-use ticket; the rendered HTML form only carries that ticket plus a password field. A
-  request can't be replayed or tampered with by editing form fields, because the form doesn't
-  contain the request.
+- **`GET /authorize` can't be tampered with from the browser.** The client_id, redirect_uri,
+  PKCE code_challenge, state, etc. travel in a single signed ticket (see "Stateless signed
+  state" below); the rendered HTML form only carries that ticket plus a password field. Editing
+  the ticket breaks its signature, so the form can't be used to change the request. The ticket is
+  signed, not encrypted: its contents (all of which the browser already sent in the `/authorize`
+  URL) are readable, just not changeable.
 - **`POST /authorize/approve` is the actual security boundary.** It compares the submitted secret
   against `MCP_HTTP_AUTH_TOKEN` with a constant-time comparison; only a match turns the pending
   ticket into a real, redirect-carrying authorization code. Wrong secrets get a re-rendered form
   (not a generic error), and the ticket survives a wrong attempt so you can retry -- but a missing
   or expired ticket is a hard failure, not a silent retry, since a ticket is meant to be single-use
   once approved.
-- **Authorization codes are single-use and short-lived** (5 minutes), consumed atomically on
-  exchange. **Access tokens live 1 hour; refresh tokens live 90 days and rotate on every use** (the
-  old refresh token stops working the moment a new one is issued) -- standard OAuth hygiene,
-  limiting how long a leaked token stays useful.
+- **Authorization codes are short-lived** (5 minutes) and single-use within a process; across
+  a restart, PKCE (only the client holding the `code_verifier` can exchange a code) plus the 5
+  minute TTL cover the gap. **Access tokens live 1 hour; refresh tokens live 90 days.** Refreshing
+  issues a new pair, but the old refresh token keeps working until it expires (see trade-offs
+  below).
 - **The static bearer path and OAuth-issued tokens are verified by the same code path**
   (`verifyAccessToken`), so there's exactly one place that decides what counts as a valid token,
   not two independent implementations that could quietly drift apart.
-- **All state is in-memory**, lost on restart/redeploy. For a single-operator deployment this is
-  a deliberate simplification, not an oversight: a client that loses its token just re-authorizes,
-  which costs you one more visit to the approval page, not a security incident.
+- **Stateless signed state, so restarts/redeploys don't log anyone out.** Client ids, pending
+  authorization tickets, authorization codes, access tokens and refresh tokens are all
+  self-contained tokens: `base64url(JSON payload) + "." + base64url(HMAC-SHA256)`. The signing
+  key is derived from `MCP_HTTP_AUTH_TOKEN` with HKDF-SHA256 and a fixed context label (the raw
+  secret is never used as the key), and signatures are compared in constant time. Every payload
+  carries a type (`client` / `ticket` / `code` / `access` / `refresh`) that is checked on use, so
+  one kind can't stand in for another (e.g. a refresh token or client_id as a bearer token), and
+  an expiry in milliseconds. Codes and tokens are bound to the client_id, scopes and resource
+  they were issued for; refresh and code exchange reject a different client. A client_id is a
+  signed copy of the registered metadata the SDK needs (redirect_uris, grant/response types, auth
+  method, name, scope) and effectively never expires (100-year `exp`). A confidential client's
+  secret is not stored in its (public) client_id: it is re-derived as an HMAC of the client_id.
+  The only in-memory state left is a small set of already-used ticket/code ids, pruned by expiry.
+- **Accepted trade-offs of going stateless:** refresh tokens are not single-use (a leaked one
+  works until its 90-day expiry rather than until the legitimate client next refreshes), and
+  there is no per-token revocation -- `/revoke` still answers 200, but is a no-op. **To log
+  everyone out** (every OAuth client, every issued token, every registered client_id), rotate
+  `MCP_HTTP_AUTH_TOKEN` and redeploy; every client then re-registers and re-authorizes with the
+  new secret. Do this if you suspect any token leaked.
 - PKCE verification itself (matching `code_verifier` against the stored `code_challenge`) is
   performed by the MCP SDK's own token handler before our code ever runs, using the well-reviewed
   `pkce-challenge` package -- we didn't reimplement that comparison ourselves.
