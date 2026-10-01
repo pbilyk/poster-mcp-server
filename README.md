@@ -127,6 +127,15 @@ boundary: with them unset the write tools aren't reachable at all, whatever the 
 Set `POSTER_TOOL_SEARCH=false` to register every enabled tool directly instead, for a client
 that prefers native per-tool schemas and can afford the context.
 
+**Jev-ranked search.** With `AI_GATEWAY_API_KEY` set, `poster_search_tools` asks TypeSafe's Jev
+(`POSTER_JEV_MODEL`, default `typesafe-ai/jev`, via Vercel AI Gateway) to rank every enabled tool
+against the query, and shows its probability on each hit (`p=.85`). It only suggests: the client
+still calls `poster_call_tool` / `poster_call_write_tool`, with the same gating. Any Jev error or
+its 10 s timeout falls back to the keyword ranker, same output. Each search logs one
+`tool_search` line to stderr (query hash, source `jev`/`ranker`, top 3, ms, Jev error) -- no
+query text. `npm run smoke:search [-- "запит"]` runs sample Ukrainian queries against your
+`.env.local` keys.
+
 ## Remote deployment
 
 Running with `command`/`args` (as above) spawns the server as a local child process — fine for

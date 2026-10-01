@@ -66,6 +66,7 @@ const GLOSSARY: Readonly<Record<string, readonly string[]>> = {
   собівартіст: ['cost'],
   сум: ['sum', 'total'],
   виручк: ['revenue'],
+  виторг: ['revenue'], // the colloquial word for the day's take
   прибут: ['profit'],
   витрат: ['expense', 'finance'],
   фінанс: ['finance'],

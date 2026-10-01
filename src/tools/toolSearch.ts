@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { Config } from '../config.js';
+import { logger } from '../logger.js';
 import type { PosterClient } from '../posterClient.js';
+import { MAX_JEV_OPTIONS, rankWithJev } from './jev.js';
 import { expandQuery } from './queryTerms.js';
 import { createToolExecutor, isToolEnabled } from './registry.js';
 import { compactSignature, propertySchema, summarize } from './toolSignature.js';
@@ -123,8 +126,10 @@ function textResult(text: string, isError = false): CallToolResult {
  * expensive step of a Poster call -- a ten-hit search over the write catalog serialized past
  * 10k tokens of JSON Schema, for a call whose own request and response were a few hundred.
  */
-function compactHit(def: ErasedToolDefinition): string {
-  return `${def.name} [${def.kind}] ${summarize(def.description)}\n  ${compactSignature(inputJsonSchema(def))}`;
+function compactHit(def: ErasedToolDefinition, p?: number): string {
+  // Jev's probability as "p=.85": enough to tell a confident pick from a coin toss.
+  const prob = p === undefined ? '' : ` p=${p.toFixed(2).replace(/^0/, '')}`;
+  return `${def.name} [${def.kind}]${prob} ${summarize(def.description)}\n  ${compactSignature(inputJsonSchema(def))}`;
 }
 
 /** Everything the catalog holds about one tool, for the rare call a signature can't pin down. */
@@ -208,6 +213,32 @@ export function registerToolSearch(
   const namespaces = [...new Set(searchable.map(namespaceOf))].sort().join(', ');
   const rank = createRanker(searchable);
 
+  // Jev ranks over exactly what search can reach. Checked here rather than per call so a catalog
+  // that outgrew the API fails at startup instead of silently degrading every search.
+  if (config.jev && searchable.length > MAX_JEV_OPTIONS) {
+    throw new Error(
+      `Jev ranks at most ${MAX_JEV_OPTIONS} tools; ${searchable.length} are enabled. Unset AI_GATEWAY_API_KEY.`,
+    );
+  }
+  const jevOptions = Object.fromEntries(
+    searchable.map((def) => [def.name, `${def.title}. ${summarize(def.description)}`]),
+  );
+
+  /** Jev's ranking with its probabilities, or the error that sends the caller to the ranker. */
+  const jevRank = async (
+    query: string,
+  ): Promise<{ ranked: ErasedToolDefinition[]; p: Record<string, number> } | { error: string }> => {
+    try {
+      const p = await rankWithJev(query, jevOptions, config.jev!.apiKey, config.jev!.model);
+      const ranked = searchable
+        .filter((def) => (p[def.name] ?? 0) > 0)
+        .sort((a, b) => p[b.name]! - p[a.name]! || a.name.localeCompare(b.name));
+      return ranked.length > 0 ? { ranked, p } : { error: 'Jev ranked nothing' };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
   server.registerTool(
     'poster_search_tools',
     {
@@ -216,7 +247,7 @@ export function registerToolSearch(
       // to read a signature line, since no other tool listing hints that ~190 Poster tools exist
       // behind this one.
       description:
-        `Keyword search over the ${searchable.length} Poster POS tools this server can reach. ` +
+        `${config.jev ? 'Search' : 'Keyword search'} over the ${searchable.length} Poster POS tools this server can reach. ` +
         'Two-step flow: search here by what you want to do ("stock leftovers", "close cash ' +
         'shift", "create customer") -- not by Poster method name -- then run the tool you picked ' +
         'with poster_call_tool if the hit says [read], or poster_call_write_tool if it says ' +
@@ -259,11 +290,25 @@ export function registerToolSearch(
         openWorldHint: false,
       },
     },
-    ({ query, limit, detail }) => {
+    async ({ query, limit, detail }) => {
       const mode = detail ?? 'compact';
-      const { groups, translated, unresolved } = expandQuery(query);
-      const ranked = rank(groups);
+      const started = Date.now();
+      const jev = config.jev ? await jevRank(query) : undefined;
+      const p = jev && 'p' in jev ? jev.p : undefined;
+      const { groups, translated, unresolved } = p
+        ? { groups: [], translated: [], unresolved: [] }
+        : expandQuery(query);
+      const ranked = jev && 'ranked' in jev ? jev.ranked : rank(groups);
       const hits = ranked.slice(0, limit ?? DEFAULT_LIMIT[mode]);
+
+      // No query text: a hash is enough to spot repeats without logging what staff asked.
+      logger.info('tool_search', {
+        queryHash: createHash('sha256').update(query).digest('hex').slice(0, 12),
+        source: p ? 'jev' : 'ranker',
+        top: hits.slice(0, 3).map((def) => (p ? { tool: def.name, p: p[def.name] } : def.name)),
+        ms: Date.now() - started,
+        ...(jev && 'error' in jev && { jevError: jev.error }),
+      });
 
       if (hits.length === 0) {
         // Naming the words that carried no meaning here is the difference between "search again,
@@ -289,11 +334,14 @@ export function registerToolSearch(
         // What a Ukrainian query actually searched for, so a bad glossary hit is visible rather
         // than mysterious -- the model can re-search in English instead of trusting the ranking.
         (translated.length > 0 ? ` (searched: ${translated.join(', ')})` : '') +
+        (p ? ' (ranked by Jev)' : '') +
         '.' +
         (hits.length < ranked.length ? ' Raise "limit" for more.' : '') +
         ' Whole schema: detail:"full".';
 
-      return textResult(`${header}\n\n${hits.map(compactHit).join('\n')}`);
+      return textResult(
+        `${header}\n\n${hits.map((def) => compactHit(def, p?.[def.name])).join('\n')}`,
+      );
     },
   );
 

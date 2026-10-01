@@ -327,7 +327,7 @@ export const transactionsTools = [
 
   defineTool({
     name: 'poster_dash_get_spots_sales',
-    title: 'Get location sales totals',
+    title: 'Get location sales totals (revenue, average check)',
     description:
       'Retrieves headline sales totals for a date range -- revenue, profit, profit_netto, order ' +
       'count and average check -- for one location or, with spot_id omitted, the whole account. ' +

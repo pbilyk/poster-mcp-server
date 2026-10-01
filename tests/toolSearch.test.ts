@@ -1,8 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
+import { logger } from '../src/logger.js';
 import type { PosterClient } from '../src/posterClient.js';
+import { allToolDefinitions } from '../src/tools/index.js';
 import { registerToolSearch } from '../src/tools/toolSearch.js';
 import { defineTool } from '../src/tools/types.js';
 
@@ -559,5 +561,221 @@ describe('registerToolSearch', () => {
     });
 
     expect(textOf(result)).toBe('[{"product_id":1,"cost":900}]');
+  });
+});
+
+describe('keyword ranker over the real catalog', () => {
+  // The smoke questions (scripts/smoke-search.ts): what staff actually ask, and the tool that answers.
+  it.each([
+    ['Яка була виручка вчора?', 'poster_dash_get_spots_sales'],
+    ['Який виторг за тиждень?', 'poster_dash_get_spots_sales'],
+    ['середній чек за вчора', 'poster_dash_get_spots_sales'],
+    ['Скільки чеків було сьогодні?', 'poster_transactions_get_transactions'],
+    ['Скільки залишилося молока на складі?', 'poster_storage_get_leftovers'],
+    ['Які категорії є в меню?', 'poster_menu_get_categories'],
+    ['Які товари найкраще продавалися цього тижня?', 'poster_dash_get_products_sales'],
+  ])('ranks "%s" -> %s first', async (query, expected) => {
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allToolDefinitions);
+
+    expect((await searchNames(handlers, { query }))[0]).toBe(expected);
+  });
+});
+
+describe('poster_search_tools with Jev', () => {
+  const jevConfig = (overrides: Partial<Config> = {}) =>
+    baseConfig({ jev: { apiKey: 'gw-key', model: 'typesafe-ai/jev' }, ...overrides });
+
+  function jevReturns(probabilities: Record<string, number>) {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ answers: { tool: { probabilities, confidence: 0.9 } } })),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('orders hits by Jev probability over every enabled tool', async () => {
+    const fetchMock = jevReturns({
+      poster_menu_get_products: 0.1,
+      poster_storage_get_leftovers: 0.85,
+      poster_clients_create_client: 0.05,
+    });
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig({ allowWrite: true }), allTools);
+
+    const text = await searchText(handlers, { query: 'скільки молока', limit: 2 });
+
+    expect([...text.matchAll(/^(poster_\w+) \[/gm)].map((m) => m[1])).toEqual([
+      'poster_storage_get_leftovers',
+      'poster_menu_get_products',
+    ]);
+    expect(text).toContain('p=.85');
+    const body = JSON.parse(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string,
+    ) as { state: string; questions: { tool: { criteria: Record<string, string> } } };
+    expect(body.state).toBe('скільки молока');
+    // Writes are enabled, deletes are not: the options are exactly what search can reach.
+    expect(Object.keys(body.questions.tool.criteria).sort()).toEqual([
+      'poster_clients_create_client',
+      'poster_menu_get_products',
+      'poster_storage_get_leftovers',
+    ]);
+  });
+
+  it('falls back to the keyword ranker when Jev errors', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { message: 'No access to this model' } }), {
+            status: 403,
+          }),
+        ),
+      ),
+    );
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+    const { server: plainServer, handlers: plainHandlers } = fakeServer();
+    registerToolSearch(plainServer, client, baseConfig(), allTools);
+
+    expect(await searchText(handlers, { query: 'products' })).toBe(
+      await searchText(plainHandlers, { query: 'products' }),
+    );
+  });
+
+  it('does not retry a 429 that means the model is not accessible', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ error: { message: 'No access to this model at this time.' } }),
+          { status: 429 },
+        ),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    await searchText(handlers, { query: 'products' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a burst rate limit once', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Rate limit exceeded' } }), {
+          status: 429,
+          headers: { 'Retry-After': '0' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ answers: { tool: { probabilities: { poster_menu_get_products: 1 } } } }),
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    expect(await searchText(handlers, { query: 'products' })).toContain('ranked by Jev');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a 529 once, waiting retry-after-ms', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":{"message":"Overloaded"}}', {
+          status: 529,
+          headers: { 'retry-after-ms': '5' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ answers: { tool: { probabilities: { poster_menu_get_products: 1 } } } }),
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    const started = Date.now();
+    expect(await searchText(handlers, { query: 'products' })).toContain('ranked by Jev');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // retry-after-ms wins over the 1 s default.
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('never retries a 403, and logs the gateway request id', async () => {
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response('{"error":{"message":"Forbidden"}}', {
+          status: 403,
+          headers: { 'x-typesafe-request-id': 'req_123' },
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    await searchText(handlers, { query: 'products' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith(
+      'tool_search',
+      expect.objectContaining({ jevError: 'Jev HTTP 403: Forbidden (request req_123)' }),
+    );
+    info.mockRestore();
+  });
+
+  it('falls back to the keyword ranker when Jev times out', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new DOMException('timed out', 'TimeoutError'))),
+    );
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, jevConfig(), allTools);
+
+    expect(await searchNames(handlers, { query: 'products' })).toEqual([
+      'poster_menu_get_products',
+      'poster_storage_get_leftovers',
+    ]);
+  });
+
+  it('never calls Jev without a gateway key', async () => {
+    const fetchMock = jevReturns({});
+    const { server, handlers } = fakeServer();
+    const { client } = fakeClient();
+    registerToolSearch(server, client, baseConfig(), allTools);
+
+    await searchText(handlers, { query: 'products' });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a catalog larger than Jev accepts as options', () => {
+    const many = Array.from({ length: 256 }, (_, i) => ({ ...readTool, name: `poster_t_${i}` }));
+    const { server } = fakeServer();
+    const { client } = fakeClient();
+
+    expect(() => registerToolSearch(server, client, jevConfig(), many)).toThrow(/255/);
   });
 });

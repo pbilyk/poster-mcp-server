@@ -41,6 +41,8 @@ const baseEnvSchema = z.object({
   MCP_HTTP_AUTH_TOKEN: z.string().optional(),
   MCP_PUBLIC_URL: z.string().optional(),
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
+  AI_GATEWAY_API_KEY: z.string().optional(),
+  POSTER_JEV_MODEL: z.string().min(1).default('typesafe-ai/jev'),
 });
 
 const envSchema = baseEnvSchema.superRefine((env, ctx) => {
@@ -114,6 +116,11 @@ export interface Config {
   /** Only set (and only meaningful) when transport is 'http'. Used as the OAuth issuer/resource URL. */
   publicUrl: string | undefined;
   port: number;
+  /**
+   * Set when AI_GATEWAY_API_KEY is: `poster_search_tools` then ranks with TypeSafe's Jev through
+   * AI Gateway, keeping the keyword ranker as its fallback (see toolSearch.ts).
+   */
+  jev?: { apiKey: string; model: string };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -145,5 +152,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     httpAuthToken: env_.MCP_HTTP_AUTH_TOKEN,
     publicUrl: env_.MCP_PUBLIC_URL,
     port: env_.PORT,
+    // An empty value (as copied from .env.example) means off, not a key.
+    jev: env_.AI_GATEWAY_API_KEY
+      ? { apiKey: env_.AI_GATEWAY_API_KEY, model: env_.POSTER_JEV_MODEL }
+      : undefined,
   };
 }
