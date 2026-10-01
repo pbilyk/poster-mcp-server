@@ -31,3 +31,11 @@ export class ToolDisabledError extends Error {
     this.name = 'ToolDisabledError';
   }
 }
+
+/** A tool refused the input after looking at live state (e.g. an id that is not on the dish). */
+export class ToolInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ToolInputError';
+  }
+}
