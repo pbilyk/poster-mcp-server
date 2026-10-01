@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Config } from '../config.js';
-import { PosterApiError, PosterTransportError } from '../errors.js';
+import { PosterApiError, PosterTransportError, ToolInputError } from '../errors.js';
 import { logger, redactSecrets } from '../logger.js';
 import type { PosterClient } from '../posterClient.js';
 import type { ErasedToolDefinition, ToolDefinition } from './types.js';
@@ -17,7 +17,7 @@ function toSafeErrorMessage(error: unknown): string {
   if (error instanceof PosterApiError) {
     return `Poster API error ${error.code}: ${error.message}`;
   }
-  if (error instanceof PosterTransportError) {
+  if (error instanceof PosterTransportError || error instanceof ToolInputError) {
     return error.message;
   }
   logger.error('Unexpected error in tool handler', {
@@ -49,9 +49,10 @@ export function createToolExecutor(
 ): (input: unknown) => Promise<CallToolResult> {
   return async (input: unknown) => {
     const startedAt = Date.now();
-    const request = def.buildRequest(input);
 
     try {
+      const preloaded = def.preload ? await def.preload(input, client) : undefined;
+      const request = def.buildRequest(input, preloaded);
       const rawResult = await client.call({
         method: def.posterMethod,
         path: request.path,

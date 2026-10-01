@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { positiveInt, spotIdKey, zeroOrOne } from '../schemas/common.js';
 import { TECH_CARD_ELEMENT_TYPE, entityTypeSchema } from '../schemas/posterEnums.js';
+import { ToolInputError } from '../errors.js';
+import type { PosterClient } from '../posterClient.js';
 import { defineTool } from './types.js';
 
 /**
@@ -131,6 +133,194 @@ const taxFiscalFields = {
         'Poster does not document this parameter on this endpoint, but it is live-verified to ' +
         'persist (2026-08-21). Omitting it leaves the stored value unchanged (also live-verified).',
     ),
+};
+
+/** The slice of a menu.getProduct response the dish read-modify-write tools carry back. */
+interface RawDish {
+  type?: unknown;
+  product_name?: unknown;
+  menu_category_id?: unknown;
+  workshop?: unknown;
+  weight_flag?: unknown;
+  different_spots_prices?: unknown;
+  color?: unknown;
+  nodiscount?: unknown;
+  barcode?: string;
+  group_modifications?: {
+    dish_modification_group_id: unknown;
+    name: unknown;
+    num_min: unknown;
+    num_max: unknown;
+    type: unknown;
+    is_deleted?: unknown;
+    modifications?: {
+      dish_modification_id: unknown;
+      name: unknown;
+      ingredient_id?: unknown;
+      type: unknown;
+      brutto: unknown;
+      price: unknown;
+    }[];
+  }[];
+  ingredients?: Record<string, unknown>[];
+}
+
+/** menu.updateDish's write shape of one modifier, as Poster's parameter table names it. */
+interface DishModification {
+  dish_modification_id?: number;
+  ingredientId: number;
+  type: number;
+  name: string;
+  brutto: number;
+  price: number;
+}
+
+interface DishModificationGroup {
+  dish_modification_group_id: number;
+  type: number;
+  minNum: number;
+  maxNum: number;
+  name: string;
+  modifications: DishModification[];
+}
+
+const loadDish = (input: { product_id: number }, client: PosterClient) =>
+  client.call({
+    method: 'menu.getProduct',
+    httpMethod: 'GET',
+    query: { product_id: input.product_id },
+  });
+
+/**
+ * The dish's live modifier groups in menu.updateDish's write shape, ids included. Poster's
+ * updateDish docs: "All product modification groups that do not come with the request will be
+ * removed" (same for modifications within a group), so every write to that method has to carry
+ * these back. Groups flagged is_deleted are left out rather than resurrected.
+ */
+function currentModificationGroups(dish: RawDish): DishModificationGroup[] {
+  return (dish.group_modifications ?? [])
+    .filter((g) => Number(g.is_deleted) !== 1)
+    .map((g) => ({
+      dish_modification_group_id: Number(g.dish_modification_group_id),
+      type: Number(g.type),
+      minNum: Number(g.num_min),
+      maxNum: Number(g.num_max),
+      name: String(g.name),
+      modifications: (g.modifications ?? []).map((m) => ({
+        dish_modification_id: Number(m.dish_modification_id),
+        ingredientId: Number(m.ingredient_id ?? 0),
+        type: Number(m.type),
+        name: String(m.name),
+        brutto: Number(m.brutto),
+        price: Number(m.price),
+      })),
+    }));
+}
+
+/** `{ modificationgroup }` to spread into an updateDish body, or nothing when the dish has none. */
+function keepModificationGroups(preloaded: unknown) {
+  if (preloaded === undefined) return {};
+  const groups = currentModificationGroups(preloaded as RawDish);
+  return groups.length > 0 ? { modificationgroup: groups } : {};
+}
+
+/**
+ * The whole current dish as a menu.updateDish body: identity fields (which Poster rejects the call
+ * without), the tech card with every prep flag the updateDish docs list, and the given modifier
+ * groups. price/visible are left out, as poster_menu_update_dish_ingredients has always done.
+ */
+function dishStateBody(productId: number, dish: RawDish, groups: DishModificationGroup[]) {
+  if (Number(dish.type) !== 2) {
+    throw new ToolInputError(
+      `Product ${productId} is not a dish (type ${String(dish.type)}); dish modifiers only exist on dishes.`,
+    );
+  }
+  const ingredient = (dish.ingredients ?? []).map((i) => ({
+    id: Number(i.ingredient_id),
+    type: Number(i.structure_type),
+    brutto: Number(i.structure_brutto),
+    netto: Number(i.structure_netto),
+    lock: Number(i.structure_lock),
+    clear: Number(i.pr_in_clear),
+    cook: Number(i.pr_in_cook),
+    fry: Number(i.pr_in_fry),
+    stew: Number(i.pr_in_stew),
+    bake: Number(i.pr_in_bake),
+  }));
+  return {
+    dish_id: productId,
+    product_name: String(dish.product_name),
+    menu_category_id: Number(dish.menu_category_id),
+    workshop: Number(dish.workshop),
+    weight_flag: Number(dish.weight_flag),
+    different_spots_prices: Number(dish.different_spots_prices),
+    product_color: String(dish.color),
+    nodiscount: Number(dish.nodiscount),
+    ...(dish.barcode ? { barcode: dish.barcode } : {}),
+    ...(ingredient.length > 0 ? { ingredient } : {}),
+    ...(groups.length > 0 ? { modificationgroup: groups } : {}),
+  };
+}
+
+/** Finds the group being edited on the preloaded dish, or refuses with the ids that do exist. */
+function targetGroup(productId: number, groupId: number, groups: DishModificationGroup[]) {
+  const group = groups.find((g) => g.dish_modification_group_id === groupId);
+  if (!group) {
+    throw new ToolInputError(
+      `Dish ${productId} has no modifier group ${groupId}. Its groups: ` +
+        (groups.map((g) => `${g.dish_modification_group_id} "${g.name}"`).join(', ') || 'none') +
+        '.',
+    );
+  }
+  return group;
+}
+
+function requireModifier(group: DishModificationGroup, id: number) {
+  const modifier = group.modifications.find((m) => m.dish_modification_id === id);
+  if (!modifier) {
+    throw new ToolInputError(
+      `Modifier group ${group.dish_modification_group_id} has no modifier ${id}. Its modifiers: ` +
+        group.modifications.map((m) => `${m.dish_modification_id} "${m.name}"`).join(', ') +
+        '.',
+    );
+  }
+  return modifier;
+}
+
+/** Type of the thing a modifier writes off, per Poster's updateDish modifications table. */
+const dishModificationType = z
+  .union([z.literal(1), z.literal(2), z.literal(3), z.literal(8), z.literal(10)])
+  .describe(
+    'What the modifier writes off: 10 = ingredient, 1 = product, 2 = dish, 3 = prepack ' +
+      '(semi-finished), 8 = product modification.',
+  );
+
+const modifierPrice = z.coerce
+  .number()
+  .nonnegative()
+  .describe(
+    'Price added to the dish when this modifier is picked; 0 is allowed. Same unit ' +
+      'poster_menu_get_product reports in group_modifications[].modifications[].price.',
+  );
+
+const modifierBrutto = z.coerce
+  .number()
+  .nonnegative()
+  .describe("Amount written off, in the ingredient's unit (weight, pieces or liters).");
+
+const sharedGroupWarning =
+  'Modifier groups are shared: the same dish_modification_group_id appears on every dish that ' +
+  'uses the set (live data shows one milk group on 9 drinks), so a change made through one dish ' +
+  'is expected to apply to all of them -- Poster does not document this, so check one other dish ' +
+  'with poster_menu_get_product afterward. ';
+
+const dishModifierTarget = {
+  product_id: positiveInt.describe(
+    'Any dish that carries the modifier group (see poster_menu_get_product, group_modifications).',
+  ),
+  dish_modification_group_id: positiveInt.describe(
+    'The group to edit, from group_modifications[].dish_modification_group_id.',
+  ),
 };
 
 export const menuTools = [
@@ -595,8 +785,9 @@ export const menuTools = [
       '(established by live testing on this endpoint). The price unit is documented ' +
       'inconsistently by Poster (its example looks like major units, while its own product ' +
       'endpoints use minor units) and is not live-verified here -- change one dish and check the ' +
-      'admin UI before bulk use. Modifier groups are not supported by this tool and are left out ' +
-      'of the body entirely. Can also set tax_id and fiscal_code (УКТЗЕД), and omitting them ' +
+      "admin UI before bulk use. The dish's current modifier groups are read first and sent back " +
+      'unchanged (Poster deletes any group an updateDish call leaves out); edit them with ' +
+      'poster_menu_update_dish_modifiers. Can also set tax_id and fiscal_code (УКТЗЕД), and omitting them ' +
       'preserves the stored values -- see those fields for the live-verified caveats. Returns the ' +
       'updated dish ID; call poster_menu_get_product afterward to confirm the recalculated cost. ' +
       'Requires POSTER_ALLOW_WRITE=true.',
@@ -672,7 +863,8 @@ export const menuTools = [
         ),
       ...taxFiscalFields,
     },
-    buildRequest: (input) => {
+    preload: loadDish,
+    buildRequest: (input, preloaded) => {
       const { product_id, ingredients, ...rest } = input;
       return {
         body: {
@@ -686,6 +878,7 @@ export const menuTools = [
             lock: i.lock,
             clear: i.clear,
           })),
+          ...keepModificationGroups(preloaded),
         },
       };
     },
@@ -1024,8 +1217,9 @@ export const menuTools = [
       'menu_category_id, product_name, different_spots_prices, product_color (its `color` field), ' +
       'and nodiscount straight through unchanged. This tool does not intend to change any of those ' +
       "properties; they're required here only because Poster's API demands them on every update. " +
-      'The response is the updated dish ID only -- call poster_menu_get_product afterward to ' +
-      'confirm the recalculated cost and margin.',
+      "The dish's current modifier groups are read first and sent back unchanged (Poster deletes " +
+      'any group an updateDish call leaves out). The response is the updated dish ID only -- call ' +
+      'poster_menu_get_product afterward to confirm the recalculated cost and margin.',
     kind: 'write',
     posterMethod: 'menu.updateDish',
     httpMethod: 'POST',
@@ -1075,7 +1269,8 @@ export const menuTools = [
         .describe('The complete tech-card ingredient list to set on this dish.'),
     },
     idempotent: true,
-    buildRequest: (input) => ({
+    preload: loadDish,
+    buildRequest: (input, preloaded) => ({
       body: {
         dish_id: input.product_id,
         weight_flag: input.weight_flag,
@@ -1093,8 +1288,157 @@ export const menuTools = [
           lock: i.lock,
           clear: i.clear,
         })),
+        ...keepModificationGroups(preloaded),
       },
     }),
+  }),
+
+  defineTool({
+    name: 'poster_menu_update_dish_modifiers',
+    title: 'Edit or add modifiers in a dish modifier group',
+    description:
+      'Renames or re-prices existing dish modifiers (modificators), changes what they write off, ' +
+      'adds new ones, and edits the group itself (name, min/max picks) -- all within one modifier ' +
+      'group. Only what is named changes: the tool reads the dish, edits that group in place by ' +
+      'its ids, and sends back every other group, modifier and the tech card unchanged, because ' +
+      'Poster deletes whatever an updateDish call leaves out. ' +
+      sharedGroupWarning +
+      'To remove modifiers use poster_menu_remove_dish_modifiers. Poster refuses modifiers on a ' +
+      'dish sold by weight or in a promotion. Requires POSTER_ALLOW_WRITE=true. Returns the dish ID.',
+    kind: 'write',
+    posterMethod: 'menu.updateDish',
+    httpMethod: 'POST',
+    idempotent: false,
+    inputSchema: {
+      ...dishModifierTarget,
+      group_name: z.string().min(1).max(255).optional().describe('New name for the group.'),
+      num_min: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe('New minimum number of modifiers to pick from the group.'),
+      num_max: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe('New maximum number of modifiers to pick from the group.'),
+      update: z
+        .object({
+          dish_modification_id: positiveInt.describe(
+            'Modifier to edit, from group_modifications[].modifications[].dish_modification_id.',
+          ),
+          name: z.string().min(1).max(255).optional().describe('New modifier name.'),
+          price: modifierPrice.optional(),
+          brutto: modifierBrutto.optional(),
+          ingredient_id: positiveInt
+            .optional()
+            .describe('New ingredient/product/prepack the modifier writes off.'),
+          type: dishModificationType.optional(),
+        })
+        .array()
+        .max(100)
+        .optional()
+        .describe('Modifiers to change; fields left out keep their current values.'),
+      add: z
+        .object({
+          name: z.string().min(1).max(255).describe('Modifier name.'),
+          type: dishModificationType,
+          ingredient_id: positiveInt.describe(
+            'Ingredient/product/prepack the modifier writes off (see poster_menu_get_ingredients).',
+          ),
+          brutto: modifierBrutto,
+          price: modifierPrice,
+        })
+        .array()
+        .max(100)
+        .optional()
+        .describe('New modifiers to append to the group.'),
+    },
+    preload: loadDish,
+    buildRequest: (input, preloaded) => {
+      const dish = preloaded as RawDish;
+      const groups = currentModificationGroups(dish);
+      const group = targetGroup(input.product_id, input.dish_modification_group_id, groups);
+      if (
+        input.group_name === undefined &&
+        input.num_min === undefined &&
+        input.num_max === undefined &&
+        !input.update?.length &&
+        !input.add?.length
+      ) {
+        throw new ToolInputError(
+          'Nothing to change: give group_name, num_min, num_max, update or add.',
+        );
+      }
+
+      if (input.group_name !== undefined) group.name = input.group_name;
+      if (input.num_min !== undefined) group.minNum = input.num_min;
+      if (input.num_max !== undefined) group.maxNum = input.num_max;
+      if (group.minNum > group.maxNum) {
+        throw new ToolInputError(`num_min (${group.minNum}) exceeds num_max (${group.maxNum}).`);
+      }
+      for (const change of input.update ?? []) {
+        const modifier = requireModifier(group, change.dish_modification_id);
+        if (change.name !== undefined) modifier.name = change.name;
+        if (change.price !== undefined) modifier.price = change.price;
+        if (change.brutto !== undefined) modifier.brutto = change.brutto;
+        if (change.ingredient_id !== undefined) modifier.ingredientId = change.ingredient_id;
+        if (change.type !== undefined) modifier.type = change.type;
+      }
+      for (const added of input.add ?? []) {
+        group.modifications.push({
+          ingredientId: added.ingredient_id,
+          type: added.type,
+          name: added.name,
+          brutto: added.brutto,
+          price: added.price,
+        });
+      }
+      return { body: dishStateBody(input.product_id, dish, groups) };
+    },
+  }),
+
+  defineTool({
+    name: 'poster_menu_remove_dish_modifiers',
+    title: 'Remove modifiers from a dish modifier group',
+    description:
+      'Removes modifiers (modificators) from one dish modifier group. The tool reads the dish and ' +
+      'sends back everything else -- other groups, the remaining modifiers, the tech card -- ' +
+      'unchanged, leaving out only the named modifiers, which is how Poster deletes them. ' +
+      sharedGroupWarning +
+      'It will not empty a group. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true. ' +
+      'Returns the dish ID.',
+    kind: 'delete',
+    posterMethod: 'menu.updateDish',
+    httpMethod: 'POST',
+    idempotent: true,
+    inputSchema: {
+      ...dishModifierTarget,
+      dish_modification_ids: positiveInt
+        .array()
+        .min(1)
+        .max(100)
+        .describe(
+          'Modifiers to remove, from group_modifications[].modifications[].dish_modification_id.',
+        ),
+    },
+    preload: loadDish,
+    buildRequest: (input, preloaded) => {
+      const dish = preloaded as RawDish;
+      const groups = currentModificationGroups(dish);
+      const group = targetGroup(input.product_id, input.dish_modification_group_id, groups);
+      for (const id of input.dish_modification_ids) requireModifier(group, id);
+      const remove = new Set(input.dish_modification_ids);
+      group.modifications = group.modifications.filter((m) => !remove.has(m.dish_modification_id!));
+      if (group.modifications.length === 0) {
+        throw new ToolInputError(
+          `Removing these would leave group ${group.dish_modification_group_id} empty; keep at least one modifier.`,
+        );
+      }
+      return { body: dishStateBody(input.product_id, dish, groups) };
+    },
   }),
 
   defineTool({

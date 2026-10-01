@@ -37,7 +37,13 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
    * Defaults to true for read tools and false for write/delete tools.
    */
   idempotent?: boolean;
-  buildRequest: (input: ShapeOutput<Shape>) => PosterRequest;
+  /**
+   * Optional read before the write, for read-modify-write tools: its result is handed to
+   * `buildRequest` as `preloaded`, so the request can carry back state the caller never sent
+   * (e.g. a dish's modifier groups, which menu.updateDish deletes when they are left out).
+   */
+  preload?: (input: ShapeOutput<Shape>, client: PosterClient) => Promise<unknown>;
+  buildRequest: (input: ShapeOutput<Shape>, preloaded?: unknown) => PosterRequest;
   /**
    * Optional response post-processing hook, for tools that need more than a single
    * request/response round-trip (client-side filtering, unit normalization, or composing in
@@ -49,10 +55,14 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
 }
 
 /** A `ToolDefinition` with its input type erased, for storage in a heterogeneous registry array. */
-export type ErasedToolDefinition = Omit<ToolDefinition, 'buildRequest' | 'transformResponse'> & {
+export type ErasedToolDefinition = Omit<
+  ToolDefinition,
+  'buildRequest' | 'transformResponse' | 'preload'
+> & {
   /** Derived from `kind` (plus `idempotent`) by `defineTool` -- never hand-written per tool. */
   annotations: ToolAnnotations;
-  buildRequest: (input: unknown) => PosterRequest;
+  preload?: (input: unknown, client: PosterClient) => Promise<unknown>;
+  buildRequest: (input: unknown, preloaded?: unknown) => PosterRequest;
   transformResponse?: (result: unknown, input: unknown, client: PosterClient) => unknown;
 };
 
@@ -82,7 +92,12 @@ export function defineTool<Shape extends ZodRawShape>(
   return {
     ...definition,
     annotations: deriveAnnotations(definition.kind, definition.idempotent),
-    buildRequest: (input: unknown) => definition.buildRequest(input as ShapeOutput<Shape>),
+    preload: definition.preload
+      ? (input: unknown, client: PosterClient) =>
+          definition.preload!(input as ShapeOutput<Shape>, client)
+      : undefined,
+    buildRequest: (input: unknown, preloaded?: unknown) =>
+      definition.buildRequest(input as ShapeOutput<Shape>, preloaded),
     transformResponse: definition.transformResponse
       ? (result: unknown, input: unknown, client: PosterClient) =>
           definition.transformResponse!(result, input as ShapeOutput<Shape>, client)
