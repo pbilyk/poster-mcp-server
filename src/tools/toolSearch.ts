@@ -129,7 +129,8 @@ function textResult(text: string, isError = false): CallToolResult {
 function compactHit(def: ErasedToolDefinition, p?: number): string {
   // Jev's probability as "p=.85": enough to tell a confident pick from a coin toss.
   const prob = p === undefined ? '' : ` p=${p.toFixed(2).replace(/^0/, '')}`;
-  return `${def.name} [${def.kind}]${prob} ${summarize(def.description)}\n  ${compactSignature(inputJsonSchema(def))}`;
+  const oneOf = def.requiresOneOf ? `; one of ${def.requiresOneOf.join('|')} is required` : '';
+  return `${def.name} [${def.kind}]${prob} ${summarize(def.description)}\n  ${compactSignature(inputJsonSchema(def))}${oneOf}`;
 }
 
 /** Everything the catalog holds about one tool, for the rare call a signature can't pin down. */
@@ -141,6 +142,7 @@ function fullHit(def: ErasedToolDefinition): Record<string, unknown> {
     kind: def.kind,
     callWith: dispatcherFor(def),
     inputSchema: inputJsonSchema(def),
+    ...(def.requiresOneOf && { requiresOneOf: def.requiresOneOf }),
   };
 }
 
@@ -384,7 +386,10 @@ export function registerToolSearch(
       title: 'Call a Poster read tool',
       description:
         'Runs one read-only Poster POS tool by name -- a [read] hit from poster_search_tools, or ' +
-        'a name you already know. Write and delete tools are refused here; they go through ' +
+        'a name you already know. Use a known name only if you have seen its signature in this ' +
+        'conversation; otherwise search first, since some tools need arguments you cannot guess ' +
+        '(e.g. poster_menu_get_products needs name or category_id). Write and delete tools are ' +
+        'refused here; they go through ' +
         'poster_call_write_tool. Pass "fields" to keep only the columns you need out of a wide ' +
         'list response.',
       inputSchema: {
