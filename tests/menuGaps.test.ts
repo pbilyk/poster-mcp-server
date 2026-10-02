@@ -434,7 +434,8 @@ describe('poster_menu_get_products name filter', () => {
     expect(tool.buildRequest(input).query).toEqual({ category_id: 5, type: undefined });
     const inCategory = menu.filter((p) => p.menu_category_id === '5');
     const out = (await run({ category_id: 5, name: 'колд' }, inCategory)) as typeof menu;
-    expect(out.map((p) => p.product_id)).toEqual(['1']);
+    // "Cold brew lemonade" is the cross-script typo hit ("колд" -> "kold" vs "cold").
+    expect(out.map((p) => p.product_id)).toEqual(['1', '4']);
   });
 
   it("maps type onto Poster's values: dishes -> batchtickets (Poster ignores 'dishes')", () => {
@@ -589,6 +590,29 @@ describe('poster_menu_get_products name filter', () => {
     expect(risotto?.matched).toBe('пармезаном Ризото');
   });
 
+  // Production misses: a Cyrillic query for a Latin name, and the reverse.
+  const crossScriptMenu = [
+    { product_id: '1512', product_name: 'Вино  Azimut Brut Nature (Іспанія), 750мл' },
+    { product_id: '486', product_name: 'Kusmi Tea чорний Ерл Грей, 100г' },
+    { product_id: '398', product_name: 'Kusmi Tea чорний Ерл Грей' },
+    { product_id: '400', product_name: 'Kusmi Tea зелений Жасмин' },
+    ...pastaMenu,
+  ];
+
+  it.each([
+    ['Азімут', ['1512']],
+    ['Earl Grey', ['398', '486']],
+    ['Kusmi', ['398', '400', '486']],
+  ])('matches across scripts: "%s"', async (name, expected) => {
+    const out = (await run({ name }, crossScriptMenu)) as Record<string, unknown>[];
+    expect(out.map((p) => p.product_id).sort()).toEqual(expected);
+  });
+
+  it('reports the cross-script word as the name spells it', async () => {
+    const [tea] = (await run({ name: 'Earl Grey' }, crossScriptMenu)) as Record<string, unknown>[];
+    expect(tea?.matched).toBe('Ерл Грей');
+  });
+
   it('says the menu is empty instead of listing suggestions', async () => {
     await expect(run({ name: 'cold brew' }, [])).rejects.toThrow(/returned no products/);
   });
@@ -661,7 +685,13 @@ describe('poster_menu_get_products narrowing guard', () => {
     });
   });
 
-  it('defaults to the four slim columns', () => {
-    expect(tool.defaultFields).toEqual(['product_id', 'product_name', 'category_name', 'type']);
+  it('defaults to the slim columns, price included to tell same-named items apart', () => {
+    expect(tool.defaultFields).toEqual([
+      'product_id',
+      'product_name',
+      'category_name',
+      'type',
+      'price',
+    ]);
   });
 });

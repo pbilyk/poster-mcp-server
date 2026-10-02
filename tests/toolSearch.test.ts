@@ -821,9 +821,17 @@ describe('poster_menu_get_products through the router', () => {
     product_name: p.product_name,
     category_name: p.category_name,
     type: p.type,
+    price: p.price,
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it('says in the signature line that name or category_id is required', async () => {
+    const { server, handlers } = fakeServer();
+    registerToolSearch(server, fakeClient().client, baseConfig(), [realTool]);
+    const compact = await searchText(handlers, { query: 'products' });
+    expect(compact).toMatch(/^ {2}.*name:str; one of category_id\|name is required$/m);
+  });
 
   it.each([{}, { all: true }])(
     'refuses %j with the category list and never fetches products',

@@ -62,6 +62,11 @@ export interface ToolDefinition<Shape extends ZodRawShape = ZodRawShape> {
    * alike: annotations the tool adds (e.g. `matched` on a typo hit) that the caller must not lose.
    */
   keepFields?: readonly string[];
+  /**
+   * Parameters of which at least one must be given, when each is optional on its own -- a rule
+   * JSON Schema's `required` cannot carry, so the signature line spells it out instead.
+   */
+  requiresOneOf?: readonly string[];
 }
 
 /** A `ToolDefinition` with its input type erased, for storage in a heterogeneous registry array. */

@@ -304,9 +304,25 @@ const lookAlikes: Record<string, string> = {
 const nameTokens = (name: string | undefined) =>
   (name ?? '').split(/[^\p{L}\p{N}ʼ'’]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w));
 
-/** Lowercased, look-alikes folded: the form name matching compares, index-aligned with nameTokens. */
+/**
+ * Cyrillic onto Latin, one letter for one so word lengths and typo budgets hold: "Азімут" meets
+ * "Azimut", "Грей" meets "Grey". Lossy (ц/ч, ш/щ, у/ю, а/я collide); ь/ъ stay as they are. ш is
+ * w, not s: with с and ш both s, "апсти" reached "Паштел" in the same tier as "Паста".
+ */
+const cyrillic = 'абвгґдежзийклмнопрстуфхцчшщюя';
+const latin = 'abvggdejziyklmnoprstufhccwwua';
+
+/**
+ * Lowercased, look-alikes folded, then transliterated: the form name matching compares,
+ * index-aligned with nameTokens.
+ */
 const nameWords = (name: string | undefined) =>
-  nameTokens(name).map((w) => w.toLowerCase().replace(/[іїыєэёʼ'’]/g, (c) => lookAlikes[c]!));
+  nameTokens(name).map((w) =>
+    w
+      .toLowerCase()
+      .replace(/[іїыєэёʼ'’]/g, (c) => lookAlikes[c]!)
+      .replace(/[а-яґ]/g, (c) => latin[cyrillic.indexOf(c)] ?? c),
+  );
 
 /**
  * Optimal string alignment distance: Levenshtein where swapping two adjacent letters costs half an
@@ -329,9 +345,9 @@ function editDistance(a: string, b: string): number {
 
 /**
  * Drops one trailing vowel or soft ending from a 4+ letter word, so an inflected query ("пасти",
- * "пасту") compares by its stem "паст". Runs after nameWords folding, so і/є are already и/е.
+ * "пасту") compares by its stem "паст". Runs after nameWords folding, so the word is already Latin.
  */
-const stem = (word: string) => (word.length >= 4 ? word.replace(/[аиуеояюйь]$/, '') : word);
+const stem = (word: string) => (word.length >= 4 ? word.replace(/[aeiouyь]$/, '') : word);
 
 /**
  * Typos a query word may carry and still match. Two only from 7 letters: at 6, two edits already
@@ -443,8 +459,6 @@ function filterProductsByName(result: unknown, query: string): unknown {
       `No product name contains "${query}": Poster returned no products for these filters.`,
     );
   }
-  // ponytail: edit distance cannot bridge scripts ("risotto" vs "Ризото"); add transliteration if
-  // cross-script misses keep costing retries.
   const closest = scored
     .sort((a, b) => a.closeness - b.closeness)
     .slice(0, 5)
@@ -540,8 +554,10 @@ export const menuTools = [
     title: 'List menu products and dishes',
     description:
       'Lists menu products and dishes matching `name` or `category_id` (one is required). Each ' +
-      'row is product_id, product_name, category_name and type (1 = semi-finished, 2 = dish, 3 = product) unless you pass poster_call_tool "fields" for ' +
-      'other columns, e.g. menu_category_id, spots (per-spot price), price, cost, ' +
+      'row is product_id, product_name, category_name, type (1 = semi-finished, 2 = dish, 3 = ' +
+      'product) and price -- an object keyed by spot_id, in minor currency units (kopecks: ' +
+      '"12000" is 120 UAH), the same unit the update/create tools take -- unless you pass ' +
+      'poster_call_tool "fields" for other columns, e.g. menu_category_id, spots, cost, ' +
       "modifications, group_modifications, ingredients, workshop, hidden. For one item's full " +
       'detail use poster_menu_get_product. Typo matches carry `matched`: the name word(s) the ' +
       'query was corrected to -- check it before trusting the hit.',
@@ -569,7 +585,8 @@ export const menuTools = [
             'Ukrainian; no match returns an error listing the closest names.',
         ),
     },
-    defaultFields: ['product_id', 'product_name', 'category_name', 'type'],
+    defaultFields: ['product_id', 'product_name', 'category_name', 'type', 'price'],
+    requiresOneOf: ['category_id', 'name'],
     keepFields: ['matched'],
     // Refuses an unfiltered call before the menu is fetched, handing back the categories to pick
     // from: models otherwise pull all ~800 rows, then fetch the few they wanted one by one.
