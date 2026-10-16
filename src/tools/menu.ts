@@ -160,6 +160,7 @@ interface RawDish {
       type: unknown;
       brutto: unknown;
       price: unknown;
+      sort_order?: unknown;
     }[];
   }[];
   ingredients?: Record<string, unknown>[];
@@ -173,6 +174,11 @@ interface DishModification {
   name: string;
   brutto: number;
   price: number;
+  /**
+   * Not in Poster's updateDish docs, but read back on every modifier, and a live write that left
+   * it out (2026-10-01) reset the whole group to 0 -- so it is always sent from the read value.
+   */
+  sort_order: number;
 }
 
 interface DishModificationGroup {
@@ -206,16 +212,22 @@ function currentModificationGroups(dish: RawDish): DishModificationGroup[] {
       minNum: Number(g.num_min),
       maxNum: Number(g.num_max),
       name: String(g.name),
-      modifications: (g.modifications ?? []).map((m) => ({
-        dish_modification_id: Number(m.dish_modification_id),
-        ingredientId: Number(m.ingredient_id ?? 0),
-        type: Number(m.type),
-        name: String(m.name),
-        brutto: Number(m.brutto),
-        price: Number(m.price),
-      })),
+      modifications: (g.modifications ?? [])
+        .map((m, index) => ({
+          dish_modification_id: Number(m.dish_modification_id),
+          ingredientId: Number(m.ingredient_id ?? 0),
+          type: Number(m.type),
+          name: String(m.name),
+          brutto: Number(m.brutto),
+          price: Number(m.price),
+          sort_order: Number(m.sort_order ?? index),
+        }))
+        .sort(bySortOrder),
     }));
 }
+
+/** Display order; Array#sort is stable, so ties keep Poster's own array order. */
+const bySortOrder = (a: DishModification, b: DishModification) => a.sort_order - b.sort_order;
 
 /** `{ modificationgroup }` to spread into an updateDish body, or nothing when the dish has none. */
 function keepModificationGroups(preloaded: unknown) {
@@ -258,7 +270,14 @@ function dishStateBody(productId: number, dish: RawDish, groups: DishModificatio
     nodiscount: Number(dish.nodiscount),
     ...(dish.barcode ? { barcode: dish.barcode } : {}),
     ...(ingredient.length > 0 ? { ingredient } : {}),
-    ...(groups.length > 0 ? { modificationgroup: groups } : {}),
+    ...(groups.length > 0
+      ? {
+          modificationgroup: groups.map((g) => ({
+            ...g,
+            modifications: [...g.modifications].sort(bySortOrder),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -1531,7 +1550,8 @@ export const menuTools = [
       'adds new ones, and edits the group itself (name, min/max picks) -- all within one modifier ' +
       'group. Only what is named changes: the tool reads the dish, edits that group in place by ' +
       'its ids, and sends back every other group, modifier and the tech card unchanged, because ' +
-      'Poster deletes whatever an updateDish call leaves out. ' +
+      'Poster deletes whatever an updateDish call leaves out. Display order (sort_order) is sent ' +
+      'back too, and update[].sort_order moves a modifier. ' +
       sharedGroupWarning +
       'To remove modifiers use poster_menu_remove_dish_modifiers. Poster refuses modifiers on a ' +
       'dish sold by weight or in a promotion. Requires POSTER_ALLOW_WRITE=true. Returns the dish ID.',
@@ -1566,6 +1586,12 @@ export const menuTools = [
             .optional()
             .describe('New ingredient/product/prepack the modifier writes off.'),
           type: dishModificationType.optional(),
+          sort_order: z.coerce
+            .number()
+            .int()
+            .min(0)
+            .optional()
+            .describe('New display position (lower shows first), as read in sort_order.'),
         })
         .array()
         .max(100)
@@ -1616,9 +1642,11 @@ export const menuTools = [
         if (change.brutto !== undefined) modifier.brutto = change.brutto;
         if (change.ingredient_id !== undefined) modifier.ingredientId = change.ingredient_id;
         if (change.type !== undefined) modifier.type = change.type;
+        if (change.sort_order !== undefined) modifier.sort_order = change.sort_order;
       }
       for (const added of input.add ?? []) {
         group.modifications.push({
+          sort_order: Math.max(-1, ...group.modifications.map((m) => m.sort_order)) + 1,
           ingredientId: added.ingredient_id,
           type: added.type,
           name: added.name,
