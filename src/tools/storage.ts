@@ -119,9 +119,9 @@ function toWriteOffLines(lines: readonly WriteOffLine[], comment?: string): Writ
 /**
  * The write-off body for create and update alike. `reason_id` goes in the write_off object, where
  * every other record-level field sits, as well as at the top level where this server first sent it:
- * the placement was never verified live, and a write-off sent with only the top-level one was
- * reported to have saved without its reason. A key Poster does not read is expected to be ignored,
- * so sending both costs nothing while the right one is unconfirmed.
+ * a live dish write-off sent with only the top-level one saved with no reason, which then had to be
+ * set by hand in the admin panel. That the write_off placement fixes it is not yet verified, so the
+ * top-level key stays too; a key Poster does not read is expected to be ignored.
  */
 function buildWriteOffBody(
   writeOff: Record<string, number | string>,
