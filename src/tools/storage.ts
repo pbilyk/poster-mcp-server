@@ -8,6 +8,7 @@ import {
   perPage,
   positiveInt,
 } from '../schemas/common.js';
+import type { PosterClient } from '../posterClient.js';
 import type { PosterEnum } from '../schemas/posterEnums.js';
 import {
   LEFTOVERS_FILTER_TYPE,
@@ -84,8 +85,104 @@ const writeOffIngredient = z.object({
   ),
   weight: z.coerce.number().positive().describe('Quantity written off.'),
   packing: positiveInt.optional().describe('Pack ID (see poster_storage_get_packs).'),
-  reason: z.string().max(2000).optional().describe('Comment for this line.'),
+  reason: z
+    .string()
+    .max(2000)
+    .optional()
+    .describe('Free-text reason for this line only; overrides the record-level comment.'),
 });
+
+type WriteOffLine = z.infer<typeof writeOffIngredient>;
+
+const writeOffComment = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2000)
+  .optional()
+  .describe(
+    'Free-text detail of why the stock is written off ("guest birthday", "dropped on the floor"), ' +
+      'on top of the reason_id category. Poster has no record-level text field on a write-off, so ' +
+      "this is copied into every line's `reason` that does not set its own.",
+  );
+
+/**
+ * Poster's write-off has no record-level free-text field: a line's `reason` is the only place
+ * text goes, so a record-level comment is spread onto every line that carries none of its own.
+ */
+function toWriteOffLines(lines: readonly WriteOffLine[], comment?: string): WriteOffLine[] {
+  return lines.map((line) =>
+    comment === undefined || line.reason !== undefined ? line : { ...line, reason: comment },
+  );
+}
+
+/**
+ * The write-off body for create and update alike. `reason_id` goes in the write_off object, where
+ * every other record-level field sits, as well as at the top level where this server first sent it:
+ * the placement was never verified live, and a write-off sent with only the top-level one was
+ * reported to have saved without its reason. A key Poster does not read is expected to be ignored,
+ * so sending both costs nothing while the right one is unconfirmed.
+ */
+function buildWriteOffBody(
+  writeOff: Record<string, number | string>,
+  input: { ingredients: WriteOffLine[]; reason_id?: number; comment?: string },
+): Record<string, unknown> {
+  return {
+    write_off: { ...writeOff, reason_id: input.reason_id },
+    ingredient: toWriteOffLines(input.ingredients, input.comment),
+    reason_id: input.reason_id,
+  };
+}
+
+/**
+ * Reads a write-off back after Poster accepted it and reports the reason it actually stored, so a
+ * dropped reason surfaces in the reply instead of being discovered later in the admin panel. Only
+ * runs when a reason_id was asked for. Never throws: the write has already happened, and an error
+ * here would read as a failed write and invite a duplicate retry.
+ */
+async function confirmWriteOffReason(
+  result: unknown,
+  wasteId: number,
+  input: { storage_id: number; reason_id?: number },
+  client: PosterClient,
+): Promise<unknown> {
+  if (input.reason_id === undefined || !Number.isInteger(wasteId) || wasteId <= 0) return result;
+  const unconfirmed = {
+    response: result,
+    warning:
+      `Poster accepted the write-off, but its reason could not be confirmed. Check waste ${wasteId} ` +
+      'with poster_storage_get_waste before reporting the reason as saved.',
+  };
+
+  try {
+    const waste = await client.call<{
+      storage_id?: unknown;
+      reason_id?: unknown;
+      reason_name?: unknown;
+    }>({ method: 'storage.getWaste', httpMethod: 'GET', query: { waste_id: wasteId } });
+    // The id came back from a write; if it does not name a waste on the same storage, it is not
+    // the record just written, and nothing it says about a reason can be trusted.
+    if (Number(waste?.storage_id) !== input.storage_id) return unconfirmed;
+
+    const savedId = Number(waste.reason_id) > 0 ? Number(waste.reason_id) : null;
+    const confirmed = {
+      waste_id: wasteId,
+      reason_id: savedId,
+      reason_name: typeof waste.reason_name === 'string' && savedId ? waste.reason_name : null,
+    };
+    return savedId === input.reason_id
+      ? confirmed
+      : {
+          ...confirmed,
+          warning:
+            `Poster did not store reason_id ${input.reason_id}: the write-off was saved with ` +
+            `${savedId ? `reason_id ${savedId}` : 'no reason'}. The stock is written off either ` +
+            "way; the reason has to be set in Poster's admin panel.",
+        };
+  } catch {
+    return unconfirmed;
+  }
+}
 
 /** Places the derived per-unit price is rounded to when it comes from a `total_cost`. */
 const SUPPLY_UNIT_PRICE_DECIMALS = 4;
@@ -1180,7 +1277,10 @@ export const storageTools = [
       '1 = product, 2 = dish, 3 = prepack, 4 = ingredient, 5 = product modifier -- broader than ' +
       "create_moving's 1/4/5. Lines carry no price: Poster values the waste itself from the " +
       "stock's own cost, so there is no per-line sum or total to pass (an earlier version of " +
-      'this tool wrongly accepted one). Requires POSTER_ALLOW_WRITE=true.',
+      'this tool wrongly accepted one). The reason is reason_id (the category) plus an optional ' +
+      'free-text comment. When reason_id is given, the record is read back and the reply carries ' +
+      'the reason_id/reason_name Poster actually stored, with a warning if it is not the one ' +
+      'asked for -- report that, not the reason you sent. Requires POSTER_ALLOW_WRITE=true.',
     kind: 'write',
     posterMethod: 'storage.updateWriteOff',
     httpMethod: 'POST',
@@ -1199,14 +1299,16 @@ export const storageTools = [
       reason_id: positiveInt
         .optional()
         .describe('Waste reason ID (see poster_storage_get_waste_reasons).'),
+      comment: writeOffComment,
     },
     buildRequest: (input) => ({
-      body: {
-        write_off: { id: input.write_off_id, storage_id: input.storage_id, date: input.date },
-        ingredient: input.ingredients,
-        reason_id: input.reason_id,
-      },
+      body: buildWriteOffBody(
+        { id: input.write_off_id, storage_id: input.storage_id, date: input.date },
+        input,
+      ),
     }),
+    transformResponse: (result, input, client) =>
+      confirmWriteOffReason(result, input.write_off_id, input, client),
   }),
 
   defineTool({
@@ -1217,7 +1319,12 @@ export const storageTools = [
       '3 = prepack, 4 = ingredient, 5 = product modifier. Lines carry no price -- Poster values ' +
       "the waste itself from the stock's own cost. Deducts stock immediately; " +
       'poster_storage_delete_write_off can remove the record afterwards, but treat this as ' +
-      'irreversible in Poster. Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
+      'irreversible in Poster. The reason is two parts: reason_id, the category from ' +
+      'poster_storage_get_waste_reasons ("Пригощення", "Псування"), and comment, the free-text ' +
+      'detail ("guest birthday"). When reason_id is given, the new record is read back and the ' +
+      'reply is {waste_id, reason_id, reason_name} as Poster stored them, with a warning if the ' +
+      'reason did not stick -- report that, not the reason you sent. ' +
+      'Requires POSTER_ALLOW_WRITE=true and POSTER_ALLOW_DELETE=true.',
     kind: 'delete',
     posterMethod: 'storage.createWriteOff',
     httpMethod: 'POST',
@@ -1230,14 +1337,15 @@ export const storageTools = [
         .describe(
           'Waste reason ID, applied to the whole record (see poster_storage_get_waste_reasons).',
         ),
+      comment: writeOffComment,
     },
     buildRequest: (input) => ({
-      body: {
-        write_off: { storage_id: input.storage_id, date: input.date },
-        ingredient: input.ingredients,
-        reason_id: input.reason_id,
-      },
+      body: buildWriteOffBody({ storage_id: input.storage_id, date: input.date }, input),
     }),
+    // Poster answers a create with the new record's id, taken here as its waste_id; that is not
+    // live-verified, which is why the read-back also checks the storage before trusting it.
+    transformResponse: (result, input, client) =>
+      confirmWriteOffReason(result, Number(result), input, client),
   }),
 
   defineTool({

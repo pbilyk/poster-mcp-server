@@ -493,7 +493,7 @@ describe('remaining menu and storage write tools', () => {
       ingredients: [{ id: 138, type: 1, weight: 3 }],
     });
     expect(tool.buildRequest(parsed).body).toEqual({
-      write_off: { id: 56, storage_id: 1, date: '2025-01-15 10:00:00' },
+      write_off: { id: 56, storage_id: 1, date: '2025-01-15 10:00:00', reason_id: undefined },
       ingredient: [{ id: 138, type: 1, weight: 3 }],
       reason_id: undefined,
     });
@@ -523,7 +523,7 @@ describe('remaining menu and storage write tools', () => {
       ingredients: [{ id: 138, type: 3, weight: 3, packing: 2, reason: 'spoiled' }],
     });
     expect(tool.buildRequest(parsed).body).toEqual({
-      write_off: { storage_id: 1, date: '2025-01-15 10:00:00' },
+      write_off: { storage_id: 1, date: '2025-01-15 10:00:00', reason_id: 4 },
       ingredient: [{ id: 138, type: 3, weight: 3, packing: 2, reason: 'spoiled' }],
       reason_id: 4,
     });
