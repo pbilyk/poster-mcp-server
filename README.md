@@ -34,19 +34,21 @@ or install it globally / as a project dependency and run the built binary — se
 Configuration is via environment variables (copy [.env.example](./.env.example) as a starting
 point):
 
-| Variable                    | Default | Description                                                                                                                                                      |
-| --------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.                                                                                               |
-| `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).                                                                                              |
-| `POSTER_ALLOW_DELETE`       | `false` | Enable tools whose effect cannot be undone through the API — deletions, write-offs, closing a cash shift, placing a closed order. Requires `POSTER_ALLOW_WRITE`. |
-| `POSTER_TOOL_SEARCH`        | `true`  | Expose the tool catalog through search + dispatch meta-tools instead of registering all of it — see [Tool search](#tool-search).                                 |
-| `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.                                                                                          |
-| `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                                                                                                               |
-| `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                                                                                                                |
-| `MCP_TRANSPORT`             | `stdio` | `stdio` (local) or `http` (remote, see [Remote deployment](#remote-deployment)).                                                                                 |
-| `MCP_HTTP_AUTH_TOKEN`       | —       | **Required if `MCP_TRANSPORT=http`.** Gateway secret, `openssl rand -hex 32`.                                                                                    |
-| `MCP_PUBLIC_URL`            | —       | **Required if `MCP_TRANSPORT=http`.** Public HTTPS URL, e.g. `https://your-service.onrender.com` (falls back to Render's `RENDER_EXTERNAL_URL`).                 |
-| `PORT`                      | `8080`  | Listen port when `MCP_TRANSPORT=http`. Render sets this automatically.                                                                                           |
+| Variable                    | Default | Description                                                                                                                                                                                           |
+| --------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POSTER_API_TOKEN`          | —       | **Required.** Your Poster access token, `<account_number>:<hash>`.                                                                                                                                    |
+| `POSTER_ALLOW_WRITE`        | `false` | Enable tools that create/update records (customers, supplies, ...).                                                                                                                                   |
+| `POSTER_ALLOW_DELETE`       | `false` | Enable tools whose effect cannot be undone through the API — deletions, write-offs, closing a cash shift, placing a closed order. Requires `POSTER_ALLOW_WRITE`.                                      |
+| `POSTER_TOOL_SEARCH`        | `true`  | Expose the tool catalog through search + dispatch meta-tools instead of registering all of it — see [Tool search](#tool-search).                                                                      |
+| `POSTER_AUDIT_LOG`          | `false` | Log every tool call (name, redacted args, duration, outcome) to stderr.                                                                                                                               |
+| `WRITE_CONFIRM`             | `false` | Two-step writes: the first `poster_call_write_tool` call returns a plan and a `confirm_token` instead of writing — see [Write confirmation](#write-confirmation). Requires `POSTER_TOOL_SEARCH=true`. |
+| `CONFIRM_TTL_MIN`           | `60`    | How long a `confirm_token` stays valid, in minutes (1–1440).                                                                                                                                          |
+| `POSTER_REQUEST_TIMEOUT_MS` | `15000` | Per-request timeout, in milliseconds (1000–60000).                                                                                                                                                    |
+| `POSTER_MAX_CONCURRENCY`    | `4`     | Max concurrent requests to the Poster API (1–16).                                                                                                                                                     |
+| `MCP_TRANSPORT`             | `stdio` | `stdio` (local) or `http` (remote, see [Remote deployment](#remote-deployment)).                                                                                                                      |
+| `MCP_HTTP_AUTH_TOKEN`       | —       | **Required if `MCP_TRANSPORT=http`.** Gateway secret, `openssl rand -hex 32`.                                                                                                                         |
+| `MCP_PUBLIC_URL`            | —       | **Required if `MCP_TRANSPORT=http`.** Public HTTPS URL, e.g. `https://your-service.onrender.com` (falls back to Render's `RENDER_EXTERNAL_URL`).                                                      |
+| `PORT`                      | `8080`  | Listen port when `MCP_TRANSPORT=http`. Render sets this automatically.                                                                                                                                |
 
 By default (`MCP_TRANSPORT=stdio`) the server speaks MCP over stdio and logs diagnostics to
 stderr (stdout is reserved for the protocol) — this is the mode a locally-spawned client like
@@ -135,6 +137,119 @@ its 10 s timeout falls back to the keyword ranker, same output. Each search logs
 `tool_search` line to stderr (query hash, source `jev`/`ranker`, top 3, ms, Jev error) -- no
 query text. `npm run smoke:search [-- "запит"]` runs sample Ukrainian queries against your
 `.env.local` keys.
+
+### Write confirmation
+
+With `WRITE_CONFIRM=true`, `poster_call_write_tool` takes two calls per write. Read tools, search
+and the arguments themselves are untouched; nothing needs configuring on the client, since the
+first response carries its own instructions.
+
+1. **Plan.** The first call writes nothing. The server reads the target's current state from
+   Poster and answers:
+
+   ```json
+   {
+     "status": "pending_confirmation",
+     "unchanged": false,
+     "plan": {
+       "tool": "poster_menu_update_dish_ingredients",
+       "kind": "write",
+       "before_from": { "tool": "poster_menu_get_product", "arguments": { "product_id": 3 } },
+       "unchanged": ["product_name", "workshop", "..."],
+       "ingredients": {
+         "removed": [{ "ingredient_id": "8", "name": "Молоко", "brutto": 180, "netto": 180 }],
+         "added": [],
+         "changed": [
+           {
+             "ingredient_id": 9,
+             "name": "Зерно під еспресо",
+             "changes": [{ "field": "brutto", "before": 8, "after": 16 }]
+           }
+         ],
+         "unchanged": 0
+       }
+     },
+     "confirm_token": "…",
+     "expires_at": "2026-10-27T13:05:00.000Z",
+     "instruction": "This is a pending write to Poster POS. Show this plan to the user …"
+   }
+   ```
+
+   `changes` lists each argument whose current value differs (`before` → `after`), `unchanged`
+   the ones that already match, and `set` the arguments there is nothing to compare with (a new
+   record, or a field the read side doesn't return). A tech-card edit is compared line by line,
+   and `removed` lists the lines the call leaves out, because Poster drops them. A delete also
+   shows the `current` record, by the fields that identify it (a dish's id, name, category and
+   type, not its whole tech card), and a modifier edit shows just that modifier group. Targets are read back for menu products, dishes, prepacks,
+   ingredients, categories and workshops, clients and client groups, finance accounts, taxes,
+   transactions and cash-shift transactions, payment methods, and storage supplies, transfers,
+   manufactures and butcheries (the table is `SNAPSHOTS` in
+   [`src/tools/writePlan.ts`](./src/tools/writePlan.ts)). If the read fails, `before_error`
+   says why.
+
+   A **create** has no "before", so it gets a duplicate check instead. The plan carries the new
+   record's arguments under `set`, plus `existing`: the records that already match it, or `[]`.
+   An empty list is not an approval; the plan still goes to the user. `existing_check` says
+   what was looked for:
+
+   | Create                              | Matches on                                                        |
+   | ----------------------------------- | ----------------------------------------------------------------- |
+   | product, dish (`menu.getProducts`)  | name                                                              |
+   | prepack (`menu.getPrepacks`)        | name                                                              |
+   | menu category, ingredient, supplier | name                                                              |
+   | customer (`clients.getClients`)     | phone, last nine digits; no phone, no check (names aren't unique) |
+
+   A name matches when it is the same after ignoring letter case, spacing, punctuation, і/и-style
+   look-alikes and Latin/Cyrillic spelling: `лате` finds `Лате ` (with Poster's stored trailing
+   space) and `Капучіно` finds `Капучино`, but `Гарбузовий лате` is not a match for `Лате`.
+   Soft-deleted suppliers and customers are skipped. If the check fails, `existing_error` says
+   why. The table is `DUPLICATES` in [`src/tools/writePlan.ts`](./src/tools/writePlan.ts).
+   Other creates (orders, transactions, stock documents, where two identical ones are normal),
+   write-offs and open POS orders are planned from their arguments alone, and the plan says so.
+
+2. **Confirm.** Repeating the same call (same `name`, same `arguments`) with `confirm_token`
+   performs the write, exactly as it would have been sent without this flag. The token is
+   single-use and bound to the tool, the arguments and the caller. Before writing, the server
+   re-reads the target and re-computes the plan. If anything in it changed, the write is refused,
+   but fields the call doesn't touch (a dish's recalculated cost) don't count. For a create, the
+   duplicate check is re-run: a match that appeared since the plan stops the write. That covers
+   a create whose response was lost: Poster made the record, the model retries, and the repeated
+   first step now shows the record with `unchanged: false`, so the user is asked again instead
+   of getting a second one.
+
+Refusals are errors with a code, and both codes tell the model to repeat the first step:
+
+| Code               | When                                                                                                            |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `CONFIRM_EXPIRED`  | The token is older than `CONFIRM_TTL_MIN`.                                                                      |
+| `CONFIRM_MISMATCH` | Changed arguments, a different tool or caller, a token already used or not issued here, or Poster data changed. |
+
+Repeating the first step re-reads Poster. If the plan is identical to the last one for the same
+caller, tool and arguments, the answer carries `unchanged: true` and a fresh token, so a user who
+replies after the token expired isn't asked the same question twice. After a successful write the
+same request counts as new again.
+
+Things to know:
+
+- **Caller** means the credential the request authenticated with (the OAuth client, or the static
+  `MCP_HTTP_AUTH_TOKEN`), because that is all that reaches the server. Claude Tag does not send
+  the Slack user's identity to MCP servers, and its connector credentials are shared by everyone
+  in the channels where they apply. So through one shared credential, a token is bound to that
+  credential, not to a person.
+- **Restarts.** Tokens are HMAC-signed with a key derived from `MCP_HTTP_AUTH_TOKEN`, so one issued
+  before a redeploy still works after it. Rotating that secret invalidates outstanding tokens. In
+  stdio mode the key is random per process. The record of spent tokens and the memory behind
+  `unchanged` (kept 24 hours) are in memory. After a restart a repeated first step reports
+  `unchanged: false`, so the user is asked again. A token replayed after a restart fails the plan
+  re-check once its write has happened: the target changed, or for a create the duplicate check
+  now finds the record. Only creates without a duplicate check (orders, transactions, stock
+  documents) can still be replayed after a restart, within the token's TTL.
+- **Flat mode.** `WRITE_CONFIRM=true` with `POSTER_TOOL_SEARCH=false` refuses to start: every
+  write tool would be its own MCP tool and go straight to Poster.
+
+To turn it off, set `WRITE_CONFIRM=false` (or remove it) and restart; on Render, change it under
+**Environment** and redeploy. `poster_call_write_tool` then writes in one call again, with the same
+schema as before the flag existed.
 
 ## Remote deployment
 

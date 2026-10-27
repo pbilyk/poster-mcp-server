@@ -27,6 +27,10 @@ services:
         value: 'false'
       - key: POSTER_AUDIT_LOG
         value: 'false'
+      # Two-step writes: a write is planned first and performed only on a confirmed repeat call
+      # (see README.md, "Write confirmation"). Only matters once POSTER_ALLOW_WRITE is on.
+      - key: WRITE_CONFIRM
+        value: 'false'
       # Required. Your Poster access token, "<account_number>:<hash>".
       - key: POSTER_API_TOKEN
         sync: false

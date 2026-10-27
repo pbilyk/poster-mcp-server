@@ -10,6 +10,7 @@ import { startHttpServer } from './httpServer.js';
 import { logger, redactToken } from './logger.js';
 import { PosterClient } from './posterClient.js';
 import { allToolDefinitions, registerToolSearch, registerTools } from './tools/index.js';
+import { WriteConfirmer } from './tools/writeConfirm.js';
 
 function readPackageVersion(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -38,10 +39,16 @@ async function main(): Promise<void> {
     return new McpServer({ name: 'poster-mcp-server', version });
   }
 
+  // Created once, like `client`: a confirm_token issued while serving one HTTP request is
+  // redeemed while serving another. Keyed off MCP_HTTP_AUTH_TOKEN so tokens survive a redeploy.
+  const confirmer = config.writeConfirm
+    ? new WriteConfirmer({ ttlMs: config.confirmTtlMin * 60_000, secret: config.httpAuthToken })
+    : undefined;
+
   // One place, so the stdio server and every per-request HTTP server expose the same tool set.
   function registerToolset(server: McpServer) {
     return config.toolSearch
-      ? registerToolSearch(server, client, config, allToolDefinitions)
+      ? registerToolSearch(server, client, config, allToolDefinitions, confirmer)
       : registerTools(server, client, config, allToolDefinitions);
   }
 
@@ -62,6 +69,8 @@ async function main(): Promise<void> {
     allowWrite: config.allowWrite,
     allowDelete: config.allowDelete,
     auditLog: config.auditLog,
+    writeConfirm: config.writeConfirm,
+    ...(config.writeConfirm && { confirmTtlMin: config.confirmTtlMin }),
     transport: config.transport,
   });
 

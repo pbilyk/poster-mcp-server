@@ -24,6 +24,8 @@ describe.skipIf(!process.env.POSTER_API_TOKEN)('poster_storage_get_supplies (liv
       httpAuthToken: undefined,
       publicUrl: undefined,
       port: 8080,
+      writeConfirm: false,
+      confirmTtlMin: 60,
     };
     const client = new PosterClient(config);
     const tool = storageTools.find((t) => t.name === 'poster_storage_get_supplies')!;

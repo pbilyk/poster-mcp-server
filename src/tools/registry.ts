@@ -13,7 +13,7 @@ export function isToolEnabled(kind: ToolDefinition['kind'], config: Config): boo
   return config.allowWrite && config.allowDelete;
 }
 
-function toSafeErrorMessage(error: unknown): string {
+export function toSafeErrorMessage(error: unknown): string {
   if (error instanceof PosterApiError) {
     return `Poster API error ${error.code}: ${error.message}`;
   }
