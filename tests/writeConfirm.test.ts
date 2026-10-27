@@ -310,6 +310,15 @@ describe('confirm_token lifecycle', () => {
     expect(writes()).toHaveLength(1);
   });
 
+  it('keeps the token short: the model reads it once and writes it back once', async () => {
+    const { plan } = setup();
+
+    const { confirm_token } = await plan();
+
+    expect(confirm_token.length).toBeLessThanOrEqual(120);
+    expect(confirm_token).toMatch(/^[\w-]+(\.[\w-]+){6}$/);
+  });
+
   it('expires after CONFIRM_TTL_MIN with CONFIRM_EXPIRED and "repeat the first step"', async () => {
     vi.useFakeTimers();
     const { plan, write, writes } = setup({ confirmTtlMin: 5 });
@@ -513,6 +522,79 @@ describe('planWrite', () => {
 
     expect(plan.current).toEqual({ client_id: '7', firstname: 'Олена' });
     expect(plan.before_from).toEqual({ tool: 'poster_clients_get_client', arguments: { id: 7 } });
+  });
+
+  it('shows a deleted dish by what identifies it, not the whole read', async () => {
+    const plan = await planWrite(
+      toolNamed('poster_menu_remove_product'),
+      { product_id: 3 },
+      readTools,
+      clientReturning({
+        ...cappuccino(),
+        category_name: 'Класика',
+        photo: '/upload/x.jpeg',
+        group_modifications: [{ dish_modification_group_id: 12, modifications: [] }],
+      }),
+    );
+
+    expect(plan.current).toEqual({
+      product_id: '3',
+      product_name: 'Капучино',
+      category_name: 'Класика',
+      type: '2',
+    });
+  });
+
+  it('narrows a modifier removal to the group, by id and name only', async () => {
+    const dish = {
+      ...cappuccino(),
+      group_modifications: [
+        {
+          dish_modification_group_id: 12,
+          name: 'Молоко',
+          num_min: 1,
+          num_max: 1,
+          type: 1,
+          modifications: [
+            {
+              dish_modification_id: 224,
+              name: 'Соєве Банан',
+              ingredient_id: 1386,
+              brutto: 180,
+              price: 0,
+              photo_large: '/upload/m.jpeg',
+              last_modified_time: '2026-10-01 08:29:24',
+            },
+          ],
+        },
+      ],
+    };
+
+    const plan = await planWrite(
+      toolNamed('poster_menu_remove_dish_modifiers'),
+      { product_id: 3, dish_modification_group_id: 12, dish_modification_ids: [224] },
+      readTools,
+      clientReturning(dish),
+    );
+
+    expect(plan.current).toEqual({
+      dish_modification_group_id: 12,
+      name: 'Молоко',
+      num_min: 1,
+      num_max: 1,
+      modifications: [{ dish_modification_id: 224, name: 'Соєве Банан' }],
+    });
+  });
+
+  it('falls back to top-level scalars for a record with no field list', async () => {
+    const plan = await planWrite(
+      toolNamed('poster_finance_remove_tax'),
+      { tax_id: 2 },
+      readTools,
+      clientReturning({ tax_id: '2', name: 'ПДВ', value: '20', rates: [{ a: 1 }], photo: 'x' }),
+    );
+
+    expect(plan.current).toEqual({ tax_id: '2', name: 'ПДВ', value: '20' });
   });
 
   it('treats Poster number strings and per-spot maps as the numbers they hold', () => {

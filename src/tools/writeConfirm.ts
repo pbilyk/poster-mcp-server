@@ -21,25 +21,35 @@ const SIGNING_KEY_INFO = 'poster-mcp-server/write-confirm/v1';
 
 export type ConfirmErrorCode = 'CONFIRM_EXPIRED' | 'CONFIRM_MISMATCH';
 
-/** What a confirm_token is bound to. Hashes only: the token carries no arguments or identity. */
+/** What a confirm_token is bound to. `args` is already a digest; the token carries no values. */
 interface Binding {
   tool: string;
   caller: string;
   args: string;
 }
 
-interface TokenPayload {
-  typ: 'confirm';
-  t: string;
-  c: string;
-  a: string;
-  /** Hash of the plan the user was shown, re-checked against Poster before the write. */
-  p: string;
-  exp: number;
-  jti: string;
-}
+/**
+ * The model reads a token once and writes it back once, so its length is paid for twice per
+ * write. Hence a dot-separated string rather than signed JSON, and short digests: 96 bits is far
+ * past guessing a second set of arguments with the same digest, and the HMAC, cut to 128 bits as
+ * is standard for HMAC-SHA256, is what actually makes the fields unforgeable.
+ */
+const DIGEST_CHARS = 16;
+const MAC_CHARS = 22;
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('base64url');
+const digest = (text: string) => sha256(text).slice(0, DIGEST_CHARS);
+
+/** expiry . nonce . tool . caller . arguments . plan -- the part the MAC signs. */
+interface TokenFields {
+  exp: number;
+  jti: string;
+  tool: string;
+  caller: string;
+  args: string;
+  /** Digest of the plan the user was shown, re-checked against Poster before the write. */
+  plan: string;
+}
 
 /** JSON with sorted keys, so the same arguments hash the same whatever order they arrived in. */
 export function canonicalJson(value: unknown): string {
@@ -58,17 +68,18 @@ export function canonicalJson(value: unknown): string {
  * move without anyone touching what is being confirmed.
  */
 function planHash(plan: WritePlan): string {
-  return sha256(canonicalJson({ ...plan, current: undefined }));
+  return digest(canonicalJson({ ...plan, current: undefined }));
 }
 
 /**
- * Issues and redeems confirm_tokens. Tokens are self-contained HMAC-signed blobs, like the OAuth
+ * Issues and redeems confirm_tokens. Tokens are self-contained and HMAC-signed, like the OAuth
  * provider's, so one issued before a restart or redeploy still verifies after it -- the user may
  * take an hour to reply. Two pieces of state are in memory only:
  *
  * - the spent set, making a token single-use within one process. Across a restart, the plan
- *   re-check in `confirmWrite` covers any write whose target is read back (once applied, its plan
- *   no longer matches); a create token replayed after a restart within its TTL is not caught.
+ *   re-check in `confirmWrite` covers any write whose target is read back or whose duplicate is
+ *   looked for (once applied, its plan no longer matches); a create with neither, replayed after
+ *   a restart within its TTL, is not caught.
  * - the last plan per caller, tool and arguments, behind `unchanged`. After a restart the first
  *   step reports unchanged=false, so the model asks the user again: the safe direction.
  */
@@ -99,7 +110,7 @@ export class WriteConfirmer {
     for (const [key, entry] of this.plans) {
       if (entry.until < now) this.plans.delete(key);
     }
-    const key = sha256(canonicalJson(binding));
+    const key = digest(canonicalJson(binding));
     const unchanged = this.plans.get(key)?.plan === plan;
     this.plans.set(key, { plan, until: now + PLAN_MEMORY_MS });
     return unchanged;
@@ -111,63 +122,62 @@ export class WriteConfirmer {
    * user.
    */
   forget(binding: Binding): void {
-    this.plans.delete(sha256(canonicalJson(binding)));
+    this.plans.delete(digest(canonicalJson(binding)));
   }
 
   issue(binding: Binding, plan: string): { token: string; expiresAt: number } {
-    const payload: TokenPayload = {
-      typ: 'confirm',
-      t: binding.tool,
-      c: sha256(binding.caller),
-      a: binding.args,
-      p: plan,
-      exp: this.now() + this.ttlMs,
-      jti: randomBytes(12).toString('base64url'),
-    };
-    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    return { token: `${body}.${this.mac(body)}`, expiresAt: payload.exp };
+    const exp = this.now() + this.ttlMs;
+    const signed = [
+      exp.toString(36),
+      randomBytes(9).toString('base64url'),
+      digest(binding.tool),
+      digest(binding.caller),
+      binding.args,
+      plan,
+    ].join('.');
+    return { token: `${signed}.${this.mac(signed)}`, expiresAt: exp };
   }
 
   /**
    * Checks a token against the call it came back with and spends it. Spent before the write runs
    * (and before the plan is re-read), so two concurrent confirmations of one token can't both win.
-   * Returns the plan hash the token was issued for.
+   * Returns the plan digest the token was issued for.
    */
   redeem(
     token: string,
     binding: Binding,
   ): { ok: true; plan: string } | { ok: false; code: ConfirmErrorCode; reason: string } {
-    const payload = this.verify(token);
-    if (!payload) {
+    const fields = this.verify(token);
+    if (!fields) {
       return { ok: false, code: 'CONFIRM_MISMATCH', reason: 'confirm_token is not a valid token.' };
     }
 
     const now = this.now();
-    if (payload.exp < now) {
+    if (fields.exp < now) {
       return {
         ok: false,
         code: 'CONFIRM_EXPIRED',
         reason: `confirm_token expired (tokens are valid for ${Math.round(this.ttlMs / 60_000)} min).`,
       };
     }
-    if (this.spent.has(payload.jti)) {
+    if (this.spent.has(fields.jti)) {
       return { ok: false, code: 'CONFIRM_MISMATCH', reason: 'confirm_token was already used.' };
     }
-    if (payload.t !== binding.tool) {
+    if (fields.tool !== digest(binding.tool)) {
       return {
         ok: false,
         code: 'CONFIRM_MISMATCH',
-        reason: `confirm_token was issued for ${payload.t}, not ${binding.tool}.`,
+        reason: `confirm_token was issued for a different tool than ${binding.tool}.`,
       };
     }
-    if (payload.c !== sha256(binding.caller)) {
+    if (fields.caller !== digest(binding.caller)) {
       return {
         ok: false,
         code: 'CONFIRM_MISMATCH',
         reason: 'confirm_token was issued to a different caller.',
       };
     }
-    if (payload.a !== binding.args) {
+    if (fields.args !== binding.args) {
       return {
         ok: false,
         code: 'CONFIRM_MISMATCH',
@@ -178,27 +188,35 @@ export class WriteConfirmer {
     for (const [jti, exp] of this.spent) {
       if (exp < now) this.spent.delete(jti);
     }
-    this.spent.set(payload.jti, payload.exp);
-    return { ok: true, plan: payload.p };
+    this.spent.set(fields.jti, fields.exp);
+    return { ok: true, plan: fields.plan };
   }
 
   private mac(data: string): string {
-    return createHmac('sha256', this.signingKey).update(data).digest('base64url');
+    return createHmac('sha256', this.signingKey)
+      .update(data)
+      .digest('base64url')
+      .slice(0, MAC_CHARS);
   }
 
   /** Signature and shape only; expiry is the caller's call, so it can be reported as such. */
-  private verify(token: string): TokenPayload | undefined {
-    const [body, signature, ...rest] = token.split('.');
-    if (!body || !signature || rest.length > 0) return undefined;
-    const expected = Buffer.from(this.mac(body));
+  private verify(token: string): TokenFields | undefined {
+    const parts = token.split('.');
+    if (parts.length !== 7) return undefined;
+    const signature = parts.pop()!;
+    const expected = Buffer.from(this.mac(parts.join('.')));
     const given = Buffer.from(signature);
     if (expected.length !== given.length || !timingSafeEqual(expected, given)) return undefined;
-    try {
-      const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as TokenPayload;
-      return payload.typ === 'confirm' && typeof payload.exp === 'number' ? payload : undefined;
-    } catch {
-      return undefined;
-    }
+    const [exp, jti, tool, caller, args, plan] = parts as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    const expiry = parseInt(exp, 36);
+    return Number.isFinite(expiry) ? { exp: expiry, jti, tool, caller, args, plan } : undefined;
   }
 }
 
@@ -239,7 +257,7 @@ export async function confirmWrite(options: {
   execute: () => Promise<CallToolResult>;
 }): Promise<CallToolResult> {
   const { def, input, token, caller, confirmer, readTools, client, execute } = options;
-  const binding: Binding = { tool: def.name, caller, args: sha256(canonicalJson(input)) };
+  const binding: Binding = { tool: def.name, caller, args: digest(canonicalJson(input)) };
 
   if (token === undefined) {
     const plan = await planWrite(def, input, readTools, client);

@@ -22,8 +22,13 @@ export interface SnapshotSpec {
   focus?: (state: unknown, input: Record<string, unknown>) => unknown;
   /** Write argument -> the read side's name for the same field, where the two differ. */
   aliases?: Readonly<Record<string, string>>;
-  /** Show the whole current record: the arguments are deltas that never match a field by name. */
+  /** Show the current record: the arguments are deltas that never match a field by name. */
   showCurrent?: true;
+  /**
+   * The fields `current` is shown by -- what identifies the record to the person confirming. Absent,
+   * or none of them on the read, it falls back to the record's top-level scalar fields.
+   */
+  show?: readonly string[];
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -31,16 +36,50 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
-/** The dish's modifier group the call names, from a menu.getProduct read. */
-const modifierGroup = (state: unknown, input: Record<string, unknown>) =>
-  (asRecord(state)?.['group_modifications'] as unknown[] | undefined)?.find(
-    (group) =>
-      String(asRecord(group)?.['dish_modification_group_id']) ===
-      String(input['dish_modification_group_id']),
-  );
+/** `fields` of `record` that it has, in that order. */
+const pick = (record: Record<string, unknown>, fields: readonly string[]) =>
+  Object.fromEntries(fields.filter((field) => field in record).map((f) => [f, record[f]]));
 
-const product = { read: 'poster_menu_get_product', id: 'product_id' } as const;
-const client = { read: 'poster_clients_get_client', id: 'client_id', readId: 'id' } as const;
+/**
+ * The dish's modifier group the call names, from a menu.getProduct read: its settings and, per
+ * modifier, `fields` -- never the photo paths and timestamps Poster adds to every one.
+ */
+const modifierGroup =
+  (fields: readonly string[]) => (state: unknown, input: Record<string, unknown>) => {
+    const group = (asRecord(state)?.['group_modifications'] as unknown[] | undefined)
+      ?.map(asRecord)
+      .find(
+        (g) =>
+          String(g?.['dish_modification_group_id']) === String(input['dish_modification_group_id']),
+      );
+    if (!group) return undefined;
+    const modifications = Array.isArray(group['modifications']) ? group['modifications'] : [];
+    return {
+      ...pick(group, ['dish_modification_group_id', 'name', 'num_min', 'num_max']),
+      modifications: modifications.flatMap((m) => {
+        const row = asRecord(m);
+        return row ? [pick(row, fields)] : [];
+      }),
+    };
+  };
+
+const product = {
+  read: 'poster_menu_get_product',
+  id: 'product_id',
+  show: ['product_id', 'product_name', 'category_name', 'type'],
+} as const;
+const client = {
+  read: 'poster_clients_get_client',
+  id: 'client_id',
+  readId: 'id',
+  show: ['client_id', 'firstname', 'lastname', 'phone'],
+} as const;
+/** For the balance tools, whose arguments are amounts: the balances they move, beside who. */
+const clientBalance = {
+  ...client,
+  showCurrent: true,
+  show: [...client.show, 'bonus', 'ewallet', 'total_payed_sum'],
+} as const;
 
 export const SNAPSHOTS: Readonly<Record<string, SnapshotSpec>> = {
   poster_menu_update_product: product,
@@ -49,27 +88,47 @@ export const SNAPSHOTS: Readonly<Record<string, SnapshotSpec>> = {
   poster_menu_update_dish_ingredients: { ...product, techCard: true },
   poster_menu_update_dish_modifiers: {
     ...product,
-    focus: modifierGroup,
+    // An edit changes these values, so the plan shows what they are now.
+    focus: modifierGroup(['dish_modification_id', 'name', 'ingredient_id', 'brutto', 'price']),
     aliases: { group_name: 'name' },
   },
-  poster_menu_remove_dish_modifiers: { ...product, focus: modifierGroup },
+  poster_menu_remove_dish_modifiers: {
+    ...product,
+    focus: modifierGroup(['dish_modification_id', 'name']),
+  },
   poster_menu_remove_dish: { ...product, id: 'dish_id', readId: 'product_id' },
   poster_menu_update_prepack: { read: 'poster_menu_get_prepack', id: 'product_id', techCard: true },
-  poster_menu_remove_prepack: { read: 'poster_menu_get_prepack', id: 'product_id' },
+  poster_menu_remove_prepack: {
+    read: 'poster_menu_get_prepack',
+    id: 'product_id',
+    show: ['product_id', 'product_name'],
+  },
   poster_menu_update_ingredient: { read: 'poster_menu_get_ingredient', id: 'ingredient_id' },
-  poster_menu_remove_ingredient: { read: 'poster_menu_get_ingredient', id: 'ingredient_id' },
+  poster_menu_remove_ingredient: {
+    read: 'poster_menu_get_ingredient',
+    id: 'ingredient_id',
+    show: ['ingredient_id', 'ingredient_name', 'ingredient_unit'],
+  },
   poster_menu_update_category: { read: 'poster_menu_get_category', id: 'category_id' },
-  poster_menu_remove_category: { read: 'poster_menu_get_category', id: 'category_id' },
+  poster_menu_remove_category: {
+    read: 'poster_menu_get_category',
+    id: 'category_id',
+    show: ['category_id', 'category_name'],
+  },
   poster_menu_update_workshop: { read: 'poster_menu_get_workshop', id: 'workshop_id' },
-  poster_menu_remove_workshop: { read: 'poster_menu_get_workshop', id: 'workshop_id' },
+  poster_menu_remove_workshop: {
+    read: 'poster_menu_get_workshop',
+    id: 'workshop_id',
+    show: ['workshop_id', 'workshop_name'],
+  },
 
   poster_clients_update_client: client,
   poster_clients_remove_client: { ...client, id: 'id' },
   poster_clients_set_1c_id: { ...client, id: 'id' },
-  poster_clients_change_client_bonus: { ...client, id: 'clientId', showCurrent: true },
-  poster_clients_change_payed_sum: { ...client, showCurrent: true },
-  poster_clients_withdraw_ewallet: { ...client, showCurrent: true },
-  poster_clients_add_ewallet_payment: { ...client, showCurrent: true },
+  poster_clients_change_client_bonus: { ...clientBalance, id: 'clientId' },
+  poster_clients_change_payed_sum: clientBalance,
+  poster_clients_withdraw_ewallet: clientBalance,
+  poster_clients_add_ewallet_payment: clientBalance,
   poster_clients_update_group: {
     read: 'poster_clients_get_group',
     id: 'client_groups_id',
@@ -287,7 +346,11 @@ export interface WritePlan {
   unchanged?: string[];
   set?: Record<string, unknown>;
   ingredients?: TechCardDiff;
-  /** The record as it stands: what a delete removes, or the slice a narrowed write edits. */
+  /**
+   * The record as it stands, by the fields that identify it: what a delete removes, or the slice
+   * a narrowed write edits. Never the whole read -- a dish's alone is ~2.7k characters of photos,
+   * modifiers and tech card that the model would pay for and the user doesn't need.
+   */
   current?: unknown;
   /** For a create: what was looked for to find a record it would duplicate. */
   existing_check?: string;
@@ -358,6 +421,19 @@ async function checkExisting(
   } catch (error) {
     plan.existing_error = toSafeErrorMessage(error);
   }
+}
+
+/** `current` for a whole record: its `show` fields, else its top-level scalars minus image paths. */
+function identify(state: unknown, show: readonly string[] | undefined): unknown {
+  const record = asRecord(state);
+  if (!record) return state ?? null;
+  const picked = show ? pick(record, show) : {};
+  if (Object.keys(picked).length > 0) return picked;
+  return Object.fromEntries(
+    Object.entries(record).filter(
+      ([key, value]) => (value === null || typeof value !== 'object') && !key.includes('photo'),
+    ),
+  );
 }
 
 /** Poster answers numbers as strings ("12000", "1.50"); a write sends them as numbers. */
@@ -530,8 +606,12 @@ export async function planWrite(
 
   // clients.getClient and a few others answer a one-element list for a single record.
   if (Array.isArray(state) && state.length === 1) state = state[0];
-  if (spec.focus) state = spec.focus(state, input);
-  if (spec.focus || spec.showCurrent || def.kind === 'delete') plan.current = state ?? null;
+  if (spec.focus) {
+    state = spec.focus(state, input);
+    plan.current = state ?? null;
+  } else if (spec.showCurrent || def.kind === 'delete') {
+    plan.current = identify(state, spec.show);
+  }
 
   const record = asRecord(state) ?? {};
   const changes: Change[] = [];

@@ -179,7 +179,8 @@ first response carries its own instructions.
    the ones that already match, and `set` the arguments there is nothing to compare with (a new
    record, or a field the read side doesn't return). A tech-card edit is compared line by line,
    and `removed` lists the lines the call leaves out, because Poster drops them. A delete also
-   shows the `current` record. Targets are read back for menu products, dishes, prepacks,
+   shows the `current` record, by the fields that identify it (a dish's id, name, category and
+   type, not its whole tech card), and a modifier edit shows just that modifier group. Targets are read back for menu products, dishes, prepacks,
    ingredients, categories and workshops, clients and client groups, finance accounts, taxes,
    transactions and cash-shift transactions, payment methods, and storage supplies, transfers,
    manufactures and butcheries (the table is `SNAPSHOTS` in
