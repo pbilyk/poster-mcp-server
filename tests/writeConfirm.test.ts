@@ -13,7 +13,7 @@ import type { PosterCallOptions, PosterClient } from '../src/posterClient.js';
 import { allToolDefinitions } from '../src/tools/index.js';
 import { registerToolSearch } from '../src/tools/toolSearch.js';
 import { CONFIRM_INSTRUCTION, WriteConfirmer } from '../src/tools/writeConfirm.js';
-import { SNAPSHOTS, planWrite, sameValue } from '../src/tools/writePlan.js';
+import { DUPLICATES, SNAPSHOTS, planWrite, sameValue } from '../src/tools/writePlan.js';
 
 const TOKEN = '861052:02391570ff9af128e93c5a771055ba88';
 
@@ -583,5 +583,221 @@ describe('over Streamable HTTP', () => {
     expect(textOf(foreign)).toContain('issued to a different caller');
     expect(poster.writes()).toHaveLength(1);
     await client.close();
+  });
+});
+
+/**
+ * Poster for creates: the lists the duplicate check reads, and creates that land in them -- or,
+ * with `loseResponse`, land in them while the caller sees a timeout.
+ */
+function listPoster() {
+  const products = [
+    { product_id: '7', product_name: 'Лате ', category_name: 'Класика', type: '2' },
+    { product_id: '1215', product_name: 'Гарбузовий лате', category_name: 'Класика', type: '2' },
+    { product_id: '3', product_name: 'Капучино', category_name: 'Класика', type: '2' },
+  ];
+  const clients = [
+    { client_id: '11', firstname: 'Олена', lastname: 'К', phone: '+380671234567', delete: '0' },
+    { client_id: '12', firstname: 'Ігор', lastname: 'М', phone: '+380509998877', delete: '1' },
+  ];
+  let loseResponse = false;
+  let failLists = false;
+  const call = vi.fn((options: PosterCallOptions) => {
+    const lists: Record<string, unknown[]> = {
+      'menu.getProducts': products,
+      'menu.getPrepacks': [],
+      // Poster matches the phone filter exactly as stored, which is what makes spelling matter.
+      'clients.getClients': clients.filter((c) => c.phone === options.query?.['phone']),
+    };
+    if (options.method in lists) {
+      return failLists
+        ? Promise.reject(new PosterApiError(42, 'Temporarily unavailable'))
+        : Promise.resolve(structuredClone(lists[options.method]));
+    }
+    if (options.method === 'menu.createProduct') {
+      const body = options.body as { product_name: string };
+      products.push({
+        product_id: '900',
+        product_name: body.product_name,
+        category_name: 'Класика',
+        type: '3',
+      });
+      return loseResponse ? Promise.reject(new Error('socket hang up')) : Promise.resolve(900);
+    }
+    return Promise.resolve({ response: 1 });
+  });
+  const writes = () => call.mock.calls.filter(([options]) => !options.method.includes('.get'));
+  return {
+    client: { call } as unknown as PosterClient,
+    call,
+    writes,
+    loseResponses: () => {
+      loseResponse = true;
+    },
+    failLists: () => {
+      failLists = true;
+    },
+  };
+}
+
+describe('creates: the duplicate check stands in for "before"', () => {
+  const secret = 'x'.repeat(32);
+  const newConfirmer = () => new WriteConfirmer({ ttlMs: 60 * 60_000, secret });
+
+  function register(poster: ReturnType<typeof listPoster>, confirmer = newConfirmer()) {
+    const { server, handlers } = fakeServer();
+    registerToolSearch(server, poster.client, baseConfig(), allToolDefinitions, confirmer);
+    const write = (input: Record<string, unknown>) =>
+      handlers.get('poster_call_write_tool')!(input, asCaller('slack-connector')) as Promise<{
+        isError?: boolean;
+      }>;
+    const plan = async (input: Record<string, unknown>) =>
+      JSON.parse(textOf(await write(input))) as Pending;
+    return { write, plan };
+  }
+
+  const createProduct = (product_name: string) => ({
+    name: 'poster_menu_create_product',
+    arguments: { product_name, menu_category_id: 8 },
+  });
+
+  it('still waits for approval when nothing matches', async () => {
+    const poster = listPoster();
+    const { plan } = register(poster);
+
+    const pending = await plan(createProduct('Флет вайт XL'));
+
+    expect(pending.status).toBe('pending_confirmation');
+    expect(pending.instruction).toBe(CONFIRM_INSTRUCTION);
+    expect(pending.plan.existing).toEqual([]);
+    expect(pending.plan.existing_check).toContain('"Флет вайт XL"');
+    expect(pending.plan.note).toContain('not an approval');
+    expect(poster.writes()).toEqual([]);
+  });
+
+  it('lists an existing record across case, stray spaces and і/и spellings', async () => {
+    const { plan } = register(listPoster());
+
+    const latte = await plan(createProduct('лате'));
+    const cappuccino = await plan(createProduct('Капучіно'));
+
+    expect(latte.plan.existing).toEqual([
+      { product_id: '7', product_name: 'Лате ', category_name: 'Класика' },
+    ]);
+    expect(cappuccino.plan.existing).toEqual([
+      { product_id: '3', product_name: 'Капучино', category_name: 'Класика' },
+    ]);
+  });
+
+  it('does not count a name that only shares a word', async () => {
+    const { plan } = register(listPoster());
+
+    const pending = await plan(createProduct('Гарбузовий'));
+
+    expect(pending.plan.existing).toEqual([]);
+  });
+
+  it('writes when the user approves despite a listed match', async () => {
+    const poster = listPoster();
+    const { plan, write } = register(poster);
+    const { confirm_token } = await plan(createProduct('Лате'));
+
+    const result = await write({ ...createProduct('Лате'), confirm_token });
+
+    expect(result.isError).toBeUndefined();
+    expect(poster.writes()).toHaveLength(1);
+  });
+
+  it('turns a lost response into a question, not a second create', async () => {
+    const poster = listPoster();
+    const { plan, write } = register(poster);
+    const first = await plan(createProduct('Раф'));
+
+    // Poster creates it, the reply never arrives.
+    poster.loseResponses();
+    const lost = await write({ ...createProduct('Раф'), confirm_token: first.confirm_token });
+    // The model retries with its token: spent.
+    const retry = await write({ ...createProduct('Раф'), confirm_token: first.confirm_token });
+    // It repeats the first step: the record is there, and this is not the plan the user approved.
+    const second = await plan(createProduct('Раф'));
+
+    expect(lost.isError).toBe(true);
+    expect(JSON.parse(textOf(retry))).toMatchObject({ error: 'CONFIRM_MISMATCH' });
+    expect(second.unchanged).toBe(false);
+    expect(second.plan.existing).toEqual([
+      { product_id: '900', product_name: 'Раф', category_name: 'Класика' },
+    ]);
+    expect(poster.writes()).toHaveLength(1);
+  });
+
+  it('refuses a replayed token after a restart once the record exists', async () => {
+    const poster = listPoster();
+    const before = register(poster);
+    const { confirm_token } = await before.plan(createProduct('Раф'));
+    await before.write({ ...createProduct('Раф'), confirm_token });
+
+    // A new process: same signing secret, empty spent set.
+    const after = register(poster, newConfirmer());
+    const replay = await after.write({ ...createProduct('Раф'), confirm_token });
+
+    expect(JSON.parse(textOf(replay))).toMatchObject({ error: 'CONFIRM_MISMATCH' });
+    expect(textOf(replay)).toContain('matching record now exists');
+    expect(poster.writes()).toHaveLength(1);
+  });
+
+  it('matches customers by phone in any spelling, skipping deleted ones', async () => {
+    const { plan } = register(listPoster());
+    const createClient = (phone: string) => ({
+      name: 'poster_clients_create_client',
+      arguments: { client_name: 'Олена', phone },
+    });
+
+    const found = await plan(createClient('067 123 45 67'));
+    const deleted = await plan(createClient('+380509998877'));
+
+    expect(found.plan.existing).toEqual([
+      { client_id: '11', firstname: 'Олена', lastname: 'К', phone: '+380671234567' },
+    ]);
+    expect(deleted.plan.existing).toEqual([]);
+  });
+
+  it('says so when a customer has no phone to check, and still waits for approval', async () => {
+    const poster = listPoster();
+    const { plan } = register(poster);
+
+    const pending = await plan({
+      name: 'poster_clients_create_client',
+      arguments: { client_name: 'Олена' },
+    });
+
+    expect(pending.status).toBe('pending_confirmation');
+    expect(pending.plan.existing).toBeUndefined();
+    expect(pending.plan.existing_check).toMatch(/^Not checked/);
+    expect(poster.call).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed check instead of an empty list', async () => {
+    const poster = listPoster();
+    poster.failLists();
+    const { plan } = register(poster);
+
+    const pending = await plan(createProduct('Раф'));
+
+    expect(pending.status).toBe('pending_confirmation');
+    expect(pending.plan.existing).toBeUndefined();
+    expect(pending.plan.existing_error).toBe('Poster API error 42: Temporarily unavailable');
+  });
+
+  it('reads every duplicate list through a method the catalog reads too', () => {
+    const readMethods = new Set(
+      allToolDefinitions.filter((def) => def.kind === 'read').map((def) => def.posterMethod),
+    );
+    for (const [tool, spec] of Object.entries(DUPLICATES)) {
+      const def = allToolDefinitions.find((candidate) => candidate.name === tool);
+      expect(def?.kind, tool).toBe('write');
+      expect(tool, tool).toMatch(/_create_/);
+      expect(readMethods, tool).toContain(spec.method);
+      expect(SNAPSHOTS[tool], tool).toBeUndefined();
+    }
   });
 });

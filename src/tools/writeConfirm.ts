@@ -261,11 +261,14 @@ export async function confirmWrite(options: {
 
   const plan = await planWrite(def, input, readTools, client);
   if (planHash(plan) !== redeemed.plan) {
+    const unreadable = plan.before_error ?? plan.existing_error;
     return confirmError(
       'CONFIRM_MISMATCH',
-      plan.before_error
-        ? `The current state could not be re-read to check the plan (${plan.before_error}).`
-        : 'The data in Poster changed since the plan was shown.',
+      unreadable
+        ? `The current state could not be re-read to check the plan (${unreadable}).`
+        : plan.existing?.length
+          ? 'A matching record now exists in Poster that the plan did not show.'
+          : 'The data in Poster changed since the plan was shown.',
     );
   }
 

@@ -335,7 +335,7 @@ const latin = 'abvggdejziyklmnoprstufhccwwua';
  * Lowercased, look-alikes folded, then transliterated: the form name matching compares,
  * index-aligned with nameTokens.
  */
-const nameWords = (name: string | undefined) =>
+export const nameWords = (name: string | undefined) =>
   nameTokens(name).map((w) =>
     w
       .toLowerCase()

@@ -183,15 +183,38 @@ first response carries its own instructions.
    ingredients, categories and workshops, clients and client groups, finance accounts, taxes,
    transactions and cash-shift transactions, payment methods, and storage supplies, transfers,
    manufactures and butcheries (the table is `SNAPSHOTS` in
-   [`src/tools/writePlan.ts`](./src/tools/writePlan.ts)). Everything else (creates, write-offs,
-   open POS orders) is planned from its arguments alone, and the plan says so. If the read fails,
-   `before_error` says why.
+   [`src/tools/writePlan.ts`](./src/tools/writePlan.ts)). If the read fails, `before_error`
+   says why.
+
+   A **create** has no "before", so it gets a duplicate check instead. The plan carries the new
+   record's arguments under `set`, plus `existing`: the records that already match it, or `[]`.
+   An empty list is not an approval; the plan still goes to the user. `existing_check` says
+   what was looked for:
+
+   | Create                              | Matches on                                                        |
+   | ----------------------------------- | ----------------------------------------------------------------- |
+   | product, dish (`menu.getProducts`)  | name                                                              |
+   | prepack (`menu.getPrepacks`)        | name                                                              |
+   | menu category, ingredient, supplier | name                                                              |
+   | customer (`clients.getClients`)     | phone, last nine digits; no phone, no check (names aren't unique) |
+
+   A name matches when it is the same after ignoring letter case, spacing, punctuation, і/и-style
+   look-alikes and Latin/Cyrillic spelling: `лате` finds `Лате ` (with Poster's stored trailing
+   space) and `Капучіно` finds `Капучино`, but `Гарбузовий лате` is not a match for `Лате`.
+   Soft-deleted suppliers and customers are skipped. If the check fails, `existing_error` says
+   why. The table is `DUPLICATES` in [`src/tools/writePlan.ts`](./src/tools/writePlan.ts).
+   Other creates (orders, transactions, stock documents, where two identical ones are normal),
+   write-offs and open POS orders are planned from their arguments alone, and the plan says so.
 
 2. **Confirm.** Repeating the same call (same `name`, same `arguments`) with `confirm_token`
    performs the write, exactly as it would have been sent without this flag. The token is
    single-use and bound to the tool, the arguments and the caller. Before writing, the server
    re-reads the target and re-computes the plan. If anything in it changed, the write is refused,
-   but fields the call doesn't touch (a dish's recalculated cost) don't count.
+   but fields the call doesn't touch (a dish's recalculated cost) don't count. For a create, the
+   duplicate check is re-run: a match that appeared since the plan stops the write. That covers
+   a create whose response was lost: Poster made the record, the model retries, and the repeated
+   first step now shows the record with `unchanged: false`, so the user is asked again instead
+   of getting a second one.
 
 Refusals are errors with a code, and both codes tell the model to repeat the first step:
 
@@ -216,9 +239,10 @@ Things to know:
   before a redeploy still works after it. Rotating that secret invalidates outstanding tokens. In
   stdio mode the key is random per process. The record of spent tokens and the memory behind
   `unchanged` (kept 24 hours) are in memory. After a restart a repeated first step reports
-  `unchanged: false`, so the user is asked again. A replayed token for a target that is read back
-  fails the plan re-check, but a create's token replayed after a restart, within its TTL, is not
-  caught.
+  `unchanged: false`, so the user is asked again. A token replayed after a restart fails the plan
+  re-check once its write has happened: the target changed, or for a create the duplicate check
+  now finds the record. Only creates without a duplicate check (orders, transactions, stock
+  documents) can still be replayed after a restart, within the token's TTL.
 - **Flat mode.** `WRITE_CONFIRM=true` with `POSTER_TOOL_SEARCH=false` refuses to start: every
   write tool would be its own MCP tool and go straight to Poster.
 
