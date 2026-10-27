@@ -11,6 +11,7 @@ import { expandQuery } from './queryTerms.js';
 import { createToolExecutor, isToolEnabled } from './registry.js';
 import { compactSignature, propertySchema, summarize } from './toolSignature.js';
 import type { ErasedToolDefinition, ToolKind } from './types.js';
+import { type WriteConfirmer, confirmWrite } from './writeConfirm.js';
 
 /** Compact hits are cheap enough to show a few of; a full hit costs ~40x as much. */
 const DEFAULT_LIMIT = { compact: 8, full: 3 } as const;
@@ -158,14 +159,25 @@ function fullHit(def: ErasedToolDefinition): Record<string, unknown> {
  *
  * Gating is the same `isToolEnabled` the direct registration path uses, applied twice: a
  * disabled tool is absent from search results and refused by dispatch.
+ *
+ * `confirmer` (required with WRITE_CONFIRM) holds the confirm_token state, so it has to outlive
+ * this call: the HTTP transport registers a fresh server per request.
  */
 export function registerToolSearch(
   server: McpServer,
   client: PosterClient,
   config: Config,
   definitions: readonly ErasedToolDefinition[],
+  confirmer?: WriteConfirmer,
 ): { searchable: number; skipped: number } {
+  if (config.writeConfirm && !confirmer) {
+    throw new Error('WRITE_CONFIRM is on but no WriteConfirmer was passed to registerToolSearch');
+  }
   const searchable = definitions.filter((def) => isToolEnabled(def.kind, config));
+  // Where a write plan reads its "before" from. Reads are never gated, so the whole catalog's.
+  const readTools = new Map(
+    definitions.filter((def) => def.kind === 'read').map((def) => [def.name, def]),
+  );
   const byName = new Map(searchable.map((def) => [def.name, def]));
   const reads = searchable.filter((def) => def.kind === 'read');
   const namespaces = [...new Set(searchable.map(namespaceOf))].sort().join(', ');
@@ -307,7 +319,8 @@ export function registerToolSearch(
    * Body of both dispatchers: lookup, gating refusal, argument validation, execute. `kinds` is
    * the half of the catalog this dispatcher owns; a name from the other half is bounced to
    * `sibling` before anything reaches Poster, which is what keeps the two names a usable
-   * read/write split for the client's permission rules.
+   * read/write split for the client's permission rules. `confirm` is set only by the write
+   * dispatcher with WRITE_CONFIRM on, and routes the validated call through the two-step write.
    */
   const dispatch = async (
     name: string,
@@ -315,6 +328,7 @@ export function registerToolSearch(
     kinds: readonly ToolKind[],
     sibling: string,
     fields?: readonly string[],
+    confirm?: { token: string | undefined; caller: string },
   ): Promise<CallToolResult> => {
     const def = byName.get(name);
     if (!def) {
@@ -363,6 +377,19 @@ export function registerToolSearch(
           (offenders.length > 0 ? `\n${offenders.join('\n')}` : ''),
         true,
       );
+    }
+
+    if (confirm && confirmer) {
+      return confirmWrite({
+        def,
+        input: parsed.data,
+        token: confirm.token,
+        caller: confirm.caller,
+        confirmer,
+        readTools,
+        client,
+        execute: () => createToolExecutor(def, client, config)(parsed.data),
+      });
     }
 
     return createToolExecutor(def, client, config, fields)(parsed.data);
@@ -417,6 +444,16 @@ export function registerToolSearch(
   // Skipped entirely with writes gated off: a permanently-failing tool costs a schema slot for
   // nothing, and `allowWrite` is a prerequisite for delete too (see `isToolEnabled`).
   if (config.allowWrite) {
+    // Beside `arguments`, never inside it: those are the target tool's own, passed on untouched.
+    const confirmTokenField = z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Omit on the first call. Pass the confirm_token from the first call's response, with " +
+          'the same name and arguments, once the user has confirmed the plan.',
+      );
+
     server.registerTool(
       'poster_call_write_tool',
       {
@@ -424,8 +461,18 @@ export function registerToolSearch(
         description:
           'Runs one Poster POS tool that changes data (create, update, delete) by name -- a ' +
           '[write] or [delete] hit from poster_search_tools, or a name you already know. Read ' +
-          'tools are refused here; they go through poster_call_tool.',
-        inputSchema: dispatchInputSchema,
+          'tools are refused here; they go through poster_call_tool.' +
+          (confirmer
+            ? ' Writes take two calls: the first one writes nothing and returns a plan (current ' +
+              'value -> new value) with a confirm_token; the write runs when the same call is ' +
+              'repeated with that confirm_token. Follow the "instruction" in the first response.'
+            : ''),
+        // Flag off, the schema is exactly what it was before WRITE_CONFIRM existed.
+        inputSchema: (confirmer
+          ? { ...dispatchInputSchema, confirm_token: confirmTokenField }
+          : dispatchInputSchema) as typeof dispatchInputSchema & {
+          confirm_token: typeof confirmTokenField;
+        },
         annotations: {
           readOnlyHint: false,
           destructiveHint: config.allowDelete,
@@ -434,7 +481,20 @@ export function registerToolSearch(
           openWorldHint: true,
         },
       },
-      ({ name, arguments: args }) => dispatch(name, args, ['write', 'delete'], 'poster_call_tool'),
+      ({ name, arguments: args, confirm_token }, extra) =>
+        dispatch(
+          name,
+          args,
+          ['write', 'delete'],
+          'poster_call_tool',
+          undefined,
+          confirmer && {
+            token: confirm_token,
+            // The credential the request authenticated with: the only caller identity that
+            // reaches this server (a Slack user id does not -- see README).
+            caller: extra?.authInfo?.clientId ?? 'local',
+          },
+        ),
     );
   }
 

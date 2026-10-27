@@ -21,6 +21,8 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     httpAuthToken: undefined,
     publicUrl: undefined,
     port: 8080,
+    writeConfirm: false,
+    confirmTtlMin: 60,
     ...overrides,
   };
 }

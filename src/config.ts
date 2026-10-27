@@ -43,9 +43,22 @@ const baseEnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
   AI_GATEWAY_API_KEY: z.string().optional(),
   POSTER_JEV_MODEL: z.string().min(1).default('typesafe-ai/jev'),
+  WRITE_CONFIRM: boolFromEnv,
+  CONFIRM_TTL_MIN: z.coerce.number().int().min(1).max(1440).default(60),
 });
 
 const envSchema = baseEnvSchema.superRefine((env, ctx) => {
+  // The confirmation step lives on poster_call_write_tool; in flat mode every write tool is its
+  // own MCP tool and would go straight to Poster, so the flag would promise a gate that isn't there.
+  if (env.WRITE_CONFIRM && !env.POSTER_TOOL_SEARCH) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['WRITE_CONFIRM'],
+      message:
+        'WRITE_CONFIRM=true requires POSTER_TOOL_SEARCH=true (the default): the confirmation step runs in poster_call_write_tool, which flat mode does not register.',
+    });
+  }
+
   if (env.MCP_TRANSPORT !== 'http') {
     return;
   }
@@ -121,6 +134,14 @@ export interface Config {
    * AI Gateway, keeping the keyword ranker as its fallback (see toolSearch.ts).
    */
   jev?: { apiKey: string; model: string };
+  /**
+   * When true, `poster_call_write_tool` only plans a write on its first call (a before -> after
+   * diff plus a confirm_token) and performs it when the call is repeated with that token -- see
+   * writeConfirm.ts.
+   */
+  writeConfirm: boolean;
+  /** How long a confirm_token stays valid, in minutes. */
+  confirmTtlMin: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -156,5 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     jev: env_.AI_GATEWAY_API_KEY
       ? { apiKey: env_.AI_GATEWAY_API_KEY, model: env_.POSTER_JEV_MODEL }
       : undefined,
+    writeConfirm: env_.WRITE_CONFIRM,
+    confirmTtlMin: env_.CONFIRM_TTL_MIN,
   };
 }

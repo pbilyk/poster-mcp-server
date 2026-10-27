@@ -20,6 +20,8 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     httpAuthToken: AUTH_TOKEN,
     publicUrl: 'http://localhost:8080',
     port: 0,
+    writeConfirm: false,
+    confirmTtlMin: 60,
     ...overrides,
   };
 }
